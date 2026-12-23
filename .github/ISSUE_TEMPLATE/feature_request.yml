@@ -1,0 +1,18 @@
+name: Feature Request
+description: Suggest a new feature, GPU worker, or workflow improvement for CutRig
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the editing or publishing friction you ran into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work while staying local-first and zero-bloat?
+    validations:
+      required: true

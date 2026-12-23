@@ -1,0 +1,35 @@
+name: Bug Report
+description: Report a reproducible bug in CutRig
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Import a clip from ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: macOS version, chip (M1/M2/M3/M4), Node version, Python version, optional CLI (`agy`/`claude`/`codex`/`opencode`/`colab`).
+      placeholder: "macOS 15.x, Apple M3, Node 22.x, Python 3.11"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste any terminal or browser console logs (remove any personal paths or API keys).
+      render: shell
