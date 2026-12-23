@@ -147,9 +147,9 @@ CUTRIG_DATA_DIR="/Volumes/MySSD/CutRigData" node server.mjs
 
 ## Releases, CI & Security
 
-- **CI & Vulnerability Checks (`.github/workflows/ci.yml`):** Runs syntax checks, ShellCheck, Node/Python parity tests (`npm test`) on both `macos-14` and `ubuntu-latest`, plus **Trivy** vulnerability, secret, and misconfiguration scanning on every push & PR.
+- **CI & Vulnerability Checks (`.github/workflows/ci.yml`):** Runs syntax checks, ShellCheck, Node/Python parity tests (`npm test`) on both `macos-latest` and `ubuntu-latest`, plus **Trivy** vulnerability, secret, and misconfiguration scanning on every push & PR.
 - **Static Analysis (`.github/workflows/codeql.yml`):** Weekly + per-PR GitHub **CodeQL** SAST across JavaScript and Python.
-- **macOS Apple Silicon Releases (`.github/workflows/release.yml`):** Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or running the workflow manually builds & verifies `CutRig-<tag>-macos-arm64.tar.gz` and `.zip`, generates `SHA256SUMS.txt`, signs GitHub build provenance attestations, and publishes a GitHub Release automatically.
+- **macOS Apple Silicon Releases (`.github/workflows/release.yml`):** Pushing a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or running the workflow manually builds & verifies `CutRig-<tag>-macos-arm64.tar.gz` and `.zip` on `macos-latest`, generates `SHA256SUMS.txt`, signs GitHub build provenance attestations, and publishes a GitHub Release automatically.
 - **Automated Version PRs (`renovate.json`):** Managed by **Renovate** (pins GitHub Action digests and opens weekly grouped PRs + immediate security vulnerability PRs).
 
 ## License
