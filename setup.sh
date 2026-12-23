@@ -37,7 +37,11 @@ else
   echo "Creating local WhisperX virtual environment at $SCRIPT_DIR/.venv ..."
   "$PY_BIN" -m venv "$SCRIPT_DIR/.venv"
   "$SCRIPT_DIR/.venv/bin/pip" install --upgrade pip
-  "$SCRIPT_DIR/.venv/bin/pip" install whisperx
+  if [[ -f "$SCRIPT_DIR/requirements.txt" ]]; then
+    "$SCRIPT_DIR/.venv/bin/pip" install -r "$SCRIPT_DIR/requirements.txt"
+  else
+    "$SCRIPT_DIR/.venv/bin/pip" install whisperx
+  fi
   echo "✓ WhisperX installed in $SCRIPT_DIR/.venv"
 fi
 
