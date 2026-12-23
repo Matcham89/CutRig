@@ -21,6 +21,18 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { getColabInfo, checkColabAuth, runColabJob, ALLOWED_COLAB_GPUS } from './workers/colab-worker.mjs';
+import { groupWordsIntoCues, formatSrt } from './public/timeline.js';
+import {
+  HttpError,
+  isPathInside,
+  validateProjectId,
+  safeDecodeUriComponent,
+  isAllowedLocalHost,
+  isAllowedLocalOrigin,
+  isSafeHttpUrl,
+  sanitizeProjectPatch,
+  validateWhisperModel,
+} from './lib/security.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -138,10 +150,20 @@ const TRANSCRIBE_SCRIPT = path.join(STUDIO_ROOT, 'transcribe.py');
 const EXPORTER_SCRIPT = path.join(STUDIO_ROOT, 'exporter.py');
 const COLAB_WHISPERX_SCRIPT = path.join(STUDIO_ROOT, 'workers', 'colab', 'whisperx_gpu.py');
 
-// Active async jobs (transcription / export)
+// Active async jobs (transcription / export / camera import)
 const jobs = new Map();
 
+function pruneStaleJobs() {
+  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+  for (const [id, j] of jobs.entries()) {
+    if (j.status !== 'running' && (j.finishedAt || 0) > 0 && j.finishedAt < cutoff) {
+      jobs.delete(id);
+    }
+  }
+}
+
 function makeId(prefix = 'id') {
+  pruneStaleJobs();
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 }
 
@@ -155,18 +177,23 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
-async function readJsonBody(req, maxBytes = 250 * 1024 * 1024) {
+async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
     if (total > maxBytes) {
-      throw new Error('Request payload too large');
+      throw new HttpError(413, 'Request payload too large');
     }
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8');
-  return raw ? JSON.parse(raw) : {};
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON request body');
+  }
 }
 
 async function readRawBodyToFile(req, destPath, maxBytes = 4 * 1024 * 1024 * 1024) {
@@ -579,7 +606,8 @@ async function saveGeminiApiKey(key) {
 }
 
 function projectJsonPath(projectId) {
-  return path.join(PROJECTS_DIR, projectId, 'project.json');
+  const safeId = validateProjectId(projectId);
+  return path.join(PROJECTS_DIR, safeId, 'project.json');
 }
 
 async function loadProject(projectId) {
@@ -694,49 +722,7 @@ async function createProjectFromVideoFile(videoPath, originalName, sourceType = 
 }
 
 function groupWordsServer(words, maxWordsPerCue = 4) {
-  if (!words || !words.length) return [];
-  const sentenceEnders = new Set(['.', '?', '!']);
-  const clauseBreakers = new Set([',', ';', ':']);
-  const trailingWeak = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'but', 'with']);
-  const cues = [];
-  let bucket = [];
-  let cueIdx = 0;
-
-  const flush = () => {
-    if (bucket.length) {
-      cues.push({ id: `cue_${cueIdx++}`, words: bucket });
-      bucket = [];
-    }
-  };
-
-  for (const w of words) {
-    const prev = bucket[bucket.length - 1];
-    if (prev) {
-      const gap = w.startMs - prev.endMs;
-      const chars = bucket.reduce((a, b) => a + b.text.length + 1, 0) + w.text.length;
-      const hitPause = gap >= 450;
-      const hitLimit = bucket.length >= maxWordsPerCue || (bucket.length >= 2 && chars > 26);
-      if (hitPause || hitLimit) {
-        const lastClean = prev.text.toLowerCase().replace(/[,;:]+$/, '');
-        if (!hitPause && bucket.length >= 3 && trailingWeak.has(lastClean)) {
-          const carried = bucket.pop();
-          flush();
-          bucket.push(carried);
-        } else {
-          flush();
-        }
-      }
-    }
-    bucket.push(w);
-    const lastCh = w.text.slice(-1);
-    if (sentenceEnders.has(lastCh)) {
-      flush();
-    } else if (clauseBreakers.has(lastCh) && bucket.length >= Math.max(2, maxWordsPerCue - 1)) {
-      flush();
-    }
-  }
-  flush();
-  return cues;
+  return groupWordsIntoCues(words, maxWordsPerCue);
 }
 
 async function detectSilencesLocal(videoPath, durationMs) {
@@ -873,13 +859,20 @@ function startTranscriptionJob(project, modelName = 'large-v3', options = {}) {
   }
 
   const pythonBin = fs.existsSync(WHISPERX_PYTHON) ? WHISPERX_PYTHON : 'python3';
+  const safeModel = validateWhisperModel(modelName);
   const child = spawn(pythonBin, [
     TRANSCRIBE_SCRIPT,
     '--input', project.videoPath,
     '--output', outPath,
-    '--model', modelName,
+    '--model', safeModel,
   ], {
     env: { ...process.env, PYTHONUNBUFFERED: '1' },
+  });
+
+  child.on('error', (err) => {
+    job.status = 'error';
+    job.finishedAt = Date.now();
+    job.error = `Failed to launch WhisperX (${pythonBin}): ${err.message}`;
   });
 
   let stderrBuf = '';
@@ -1304,26 +1297,6 @@ async function runGeminiDirector(project, requestedModel = '') {
   return directorResult;
 }
 
-function formatSrtTime(ms) {
-  const c = Math.max(0, Math.round(ms));
-  const h = Math.floor(c / 3600000);
-  const m = Math.floor((c % 3600000) / 60000);
-  const s = Math.floor((c % 60000) / 1000);
-  const rem = c % 1000;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(rem).padStart(3, '0')}`;
-}
-
-function buildSrtText(cues) {
-  return (cues || [])
-    .map((cue, idx) => {
-      const start = cue.words?.[0]?.startMs ?? cue.startMs ?? 0;
-      const end = cue.words?.[cue.words.length - 1]?.endMs ?? cue.endMs ?? start + 500;
-      const text = (cue.words || []).map((w) => w.text).join(' ');
-      return `${idx + 1}\n${formatSrtTime(start)} --> ${formatSrtTime(end)}\n${text}`;
-    })
-    .join('\n\n') + '\n';
-}
-
 async function startExportJob(project, payload) {
   const jobId = makeId('exp');
   const job = {
@@ -1341,8 +1314,7 @@ async function startExportJob(project, payload) {
   jobs.set(jobId, job);
 
   (async () => {
-    const workDir = path.join(os.tmpdir(), `cutrig_exp_${jobId}`);
-    await fsp.mkdir(workDir, { recursive: true });
+    const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'cutrig_exp_'));
     try {
       const safeName = project.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48) || 'short';
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -1365,15 +1337,20 @@ async function startExportJob(project, payload) {
         });
       }
 
-      // Resolve overlay file paths on disk
-      const remappedOverlays = (payload.remappedOverlays || []).map((ov) => ({
-        ...ov,
-        filePath: ov.filePath || path.join(OVERLAYS_DIR, path.basename(decodeURIComponent(ov.url || ''))),
-      }));
+      // Resolve overlay file paths safely within OVERLAYS_DIR
+      const remappedOverlays = (payload.remappedOverlays || []).map((ov) => {
+        const candidate = ov.filePath
+          ? path.resolve(String(ov.filePath))
+          : path.join(OVERLAYS_DIR, path.basename(safeDecodeUriComponent(ov.url || '') || ''));
+        return {
+          ...ov,
+          filePath: isPathInside(OVERLAYS_DIR, candidate) ? candidate : '',
+        };
+      });
 
       // Save .SRT alongside MP4
       if (Array.isArray(payload.remappedCues) && payload.remappedCues.length > 0) {
-        await fsp.writeFile(outSrt, buildSrtText(payload.remappedCues), 'utf8');
+        await fsp.writeFile(outSrt, formatSrt(payload.remappedCues), 'utf8');
       }
 
       const specPath = path.join(workDir, 'export_spec.json');
@@ -1407,6 +1384,7 @@ async function startExportJob(project, payload) {
       });
 
       await new Promise((resolve, reject) => {
+        child.on('error', (err) => reject(new Error(`Failed to start FFmpeg exporter: ${err.message}`)));
         child.on('close', (code) => {
           if (code === 0) resolve();
           else reject(new Error(stderrBuf.trim().slice(-500) || `FFmpeg exporter exited with code ${code}`));
@@ -1414,12 +1392,14 @@ async function startExportJob(project, payload) {
       });
 
       job.status = 'done';
+      job.finishedAt = Date.now();
       job.progress = 1.0;
       job.outputPath = outMp4;
       job.outputUrl = `/media/exports/${encodeURIComponent(path.basename(outMp4))}`;
       job.srtPath = fs.existsSync(outSrt) ? outSrt : null;
     } catch (err) {
       job.status = 'error';
+      job.finishedAt = Date.now();
       job.error = err.message;
     } finally {
       await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
@@ -1450,7 +1430,14 @@ async function savePostizConfig({ baseUrl, lanUrl, apiKey }) {
   const existing = await getPostizConfig();
   const cleanUrl = baseUrl === undefined ? existing.baseUrl : String(baseUrl || '').trim().replace(/\/+$/, '');
   const cleanLan = lanUrl === undefined ? existing.lanUrl : String(lanUrl || '').trim().replace(/\/+$/, '');
-  const cleanKey = apiKey === undefined ? existing.apiKey : String(apiKey || '').trim();
+  if (!isSafeHttpUrl(cleanUrl) || !isSafeHttpUrl(cleanLan)) {
+    throw new HttpError(400, 'Postiz URL must start with http:// or https://');
+  }
+  // Never forward an existing API key to a newly changed baseUrl (prevents SSRF key exfil)
+  const urlChanged = baseUrl !== undefined && cleanUrl !== existing.baseUrl;
+  const cleanKey = apiKey === undefined
+    ? (urlChanged ? '' : existing.apiKey)
+    : String(apiKey || '').trim();
   const next = { baseUrl: cleanUrl, lanUrl: cleanLan, apiKey: cleanKey };
   await fsp.writeFile(POSTIZ_CONFIG_FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
   return { ...next, configured: Boolean(cleanUrl && cleanKey) };
@@ -1610,8 +1597,8 @@ async function publishExportToPostiz(payload) {
     throw new Error('Postiz API key not configured yet. Click "Postiz" in the top bar to connect.');
   }
   const exportPath = path.resolve(String(payload.exportPath || ''));
-  if (!exportPath.startsWith(EXPORTS_DIR) || !fs.existsSync(exportPath)) {
-    throw new Error('Exported MP4 file not found. Export your video first.');
+  if (!isPathInside(EXPORTS_DIR, exportPath) || !fs.existsSync(exportPath)) {
+    throw new HttpError(400, 'Exported MP4 file not found. Export your video first.');
   }
   const channels = Array.isArray(payload.channels) ? payload.channels.filter((c) => c?.id && c?.provider) : [];
   if (!channels.length) {
@@ -1716,8 +1703,30 @@ async function publishExportToPostiz(payload) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    // Localhost DNS-rebinding & cross-site CSRF protection
+    if (!isAllowedLocalHost(req.headers.host, PORT)) {
+      return sendJson(res, 403, { error: 'Forbidden host header' });
+    }
+    if (!isAllowedLocalOrigin(req.headers.origin, req.headers['sec-fetch-site'], PORT)) {
+      return sendJson(res, 403, { error: 'Cross-site requests are forbidden' });
+    }
+
     const urlObj = new URL(req.url, `http://${HOST}:${PORT}`);
     const pathname = urlObj.pathname;
+
+    // Require application/json on JSON API mutations (blocks text/plain simple-request CSRF)
+    if (
+      pathname.startsWith('/api/') &&
+      (req.method === 'POST' || req.method === 'PUT') &&
+      pathname !== '/api/upload/video' &&
+      pathname !== '/api/upload/overlay' &&
+      req.headers['content-length'] !== '0'
+    ) {
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      if (ct && !ct.includes('application/json')) {
+        return sendJson(res, 415, { error: 'Content-Type must be application/json' });
+      }
+    }
 
     // ---- API Routes ----
     if (pathname === '/api/health' && req.method === 'GET') {
@@ -1986,29 +1995,34 @@ const server = http.createServer(async (req, res) => {
 
     const projMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
     if (projMatch) {
-      const projectId = decodeURIComponent(projMatch[1]);
+      const projectId = validateProjectId(projMatch[1]);
       if (req.method === 'GET') {
         return sendJson(res, 200, { project: await loadProject(projectId) });
       }
       if (req.method === 'PUT') {
-        const patch = await readJsonBody(req);
+        const patch = sanitizeProjectPatch(await readJsonBody(req, 10 * 1024 * 1024));
         const existing = await loadProject(projectId);
         const merged = { ...existing, ...patch, id: existing.id };
         await saveProject(merged);
         return sendJson(res, 200, { project: merged });
       }
       if (req.method === 'DELETE') {
-        await fsp.rm(path.join(PROJECTS_DIR, projectId), { recursive: true, force: true });
+        const targetDir = path.join(PROJECTS_DIR, projectId);
+        if (!isPathInside(PROJECTS_DIR, targetDir)) {
+          return sendJson(res, 400, { error: 'Invalid project path' });
+        }
+        await fsp.rm(targetDir, { recursive: true, force: true });
         return sendJson(res, 200, { ok: true });
       }
     }
 
     const txMatch = /^\/api\/projects\/([^/]+)\/transcribe$/.exec(pathname);
     if (txMatch && req.method === 'POST') {
-      const projectId = decodeURIComponent(txMatch[1]);
+      const projectId = validateProjectId(txMatch[1]);
       const body = await readJsonBody(req);
       const project = await loadProject(projectId);
-      const job = startTranscriptionJob(project, body.model || 'large-v3', {
+      const model = validateWhisperModel(body.model || 'large-v3');
+      const job = startTranscriptionJob(project, model, {
         engine: body.engine || 'local',
         gpu: body.gpu || 'T4',
       });
@@ -2017,7 +2031,7 @@ const server = http.createServer(async (req, res) => {
 
     const aiMatch = /^\/api\/projects\/([^/]+)\/ai-director$/.exec(pathname);
     if (aiMatch && req.method === 'POST') {
-      const projectId = decodeURIComponent(aiMatch[1]);
+      const projectId = validateProjectId(aiMatch[1]);
       const body = await readJsonBody(req);
       const project = await loadProject(projectId);
       const defaultCli = findCliBin('agy') ? 'antigravity' : findCliBin('claude') ? 'claude' : findCliBin('codex') ? 'codex' : findCliBin('opencode') ? 'opencode' : 'gemini_api';
@@ -2034,7 +2048,7 @@ const server = http.createServer(async (req, res) => {
 
     const expMatch = /^\/api\/projects\/([^/]+)\/export$/.exec(pathname);
     if (expMatch && req.method === 'POST') {
-      const projectId = decodeURIComponent(expMatch[1]);
+      const projectId = validateProjectId(expMatch[1]);
       const payload = await readJsonBody(req, 250 * 1024 * 1024);
       const project = await loadProject(projectId);
       const job = await startExportJob(project, payload);
@@ -2043,7 +2057,9 @@ const server = http.createServer(async (req, res) => {
 
     const jobMatch = /^\/api\/jobs\/([^/]+)$/.exec(pathname);
     if (jobMatch && req.method === 'GET') {
-      const job = jobs.get(decodeURIComponent(jobMatch[1]));
+      const jobId = safeDecodeUriComponent(jobMatch[1]);
+      if (!jobId) return sendJson(res, 400, { error: 'Invalid job ID' });
+      const job = jobs.get(jobId);
       if (!job) return sendJson(res, 404, { error: 'Job not found' });
       return sendJson(res, 200, { job });
     }
@@ -2052,7 +2068,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const target = path.resolve(String(body.path || ''));
       const allowedRoots = [STUDIO_ROOT, STUDIO_PATHS.dataDir, EXPORTS_DIR, INBOX_DIR, PROJECTS_DIR, OVERLAYS_DIR];
-      if (allowedRoots.some((r) => target.startsWith(r)) && fs.existsSync(target)) {
+      if (allowedRoots.some((r) => isPathInside(r, target)) && fs.existsSync(target)) {
         if (process.platform === 'darwin') {
           await execFileAsync('open', ['-R', target]);
         } else {
@@ -2065,34 +2081,39 @@ const server = http.createServer(async (req, res) => {
 
     // ---- Media & Thumbnail Streaming ----
     if (pathname.startsWith('/media/inbox/')) {
-      const name = path.basename(decodeURIComponent(pathname.slice('/media/inbox/'.length)));
-      return streamFileWithRange(req, res, path.join(INBOX_DIR, name));
+      const decoded = safeDecodeUriComponent(pathname.slice('/media/inbox/'.length));
+      if (!decoded) return sendJson(res, 400, { error: 'Invalid path' });
+      return streamFileWithRange(req, res, path.join(INBOX_DIR, path.basename(decoded)));
     }
     if (pathname.startsWith('/media/overlays/')) {
-      const name = path.basename(decodeURIComponent(pathname.slice('/media/overlays/'.length)));
-      return streamFileWithRange(req, res, path.join(OVERLAYS_DIR, name));
+      const decoded = safeDecodeUriComponent(pathname.slice('/media/overlays/'.length));
+      if (!decoded) return sendJson(res, 400, { error: 'Invalid path' });
+      return streamFileWithRange(req, res, path.join(OVERLAYS_DIR, path.basename(decoded)));
     }
     if (pathname.startsWith('/media/exports/')) {
-      const name = path.basename(decodeURIComponent(pathname.slice('/media/exports/'.length)));
-      return streamFileWithRange(req, res, path.join(EXPORTS_DIR, name));
+      const decoded = safeDecodeUriComponent(pathname.slice('/media/exports/'.length));
+      if (!decoded) return sendJson(res, 400, { error: 'Invalid path' });
+      return streamFileWithRange(req, res, path.join(EXPORTS_DIR, path.basename(decoded)));
     }
     if (pathname.startsWith('/thumbs/')) {
-      const name = path.basename(decodeURIComponent(pathname.slice('/thumbs/'.length)));
-      return streamFileWithRange(req, res, path.join(THUMBS_DIR, name));
+      const decoded = safeDecodeUriComponent(pathname.slice('/thumbs/'.length));
+      if (!decoded) return sendJson(res, 400, { error: 'Invalid path' });
+      return streamFileWithRange(req, res, path.join(THUMBS_DIR, path.basename(decoded)));
     }
 
     // ---- Static Frontend Assets ----
     const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
     const safeStatic = path.resolve(PUBLIC_DIR, relPath);
-    if (safeStatic.startsWith(PUBLIC_DIR) && fs.existsSync(safeStatic) && fs.statSync(safeStatic).isFile()) {
+    if (isPathInside(PUBLIC_DIR, safeStatic) && fs.existsSync(safeStatic) && fs.statSync(safeStatic).isFile()) {
       return streamFileWithRange(req, res, safeStatic);
     }
 
     res.writeHead(404);
     res.end('Not found');
   } catch (err) {
-    console.error('[CutRig Server Error]', err);
-    sendJson(res, 500, { error: err.message || 'Internal server error' });
+    const status = err instanceof HttpError ? err.status : 500;
+    if (status >= 500) console.error('[CutRig Server Error]', err);
+    sendJson(res, status, { error: err.message || 'Internal server error' });
   }
 });
 

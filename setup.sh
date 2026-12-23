@@ -6,10 +6,15 @@ cd "$SCRIPT_DIR"
 
 echo "=== CutRig Setup (macOS / Apple Silicon) ==="
 
-# 1. Check Node 20+
+# 1. Check Node 22+
 if ! command -v node >/dev/null 2>&1; then
-  echo "Node.js not found. Installing via Homebrew..."
+  echo "Node.js 22+ not found. Installing via Homebrew..."
   brew install node
+fi
+NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
+if [[ "$NODE_MAJOR" -lt 22 ]]; then
+  echo "ERROR: CutRig requires Node.js 22+ (found $(node -v)). Upgrade with: brew upgrade node"
+  exit 1
 fi
 echo "✓ Node: $(node -v)"
 

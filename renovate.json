@@ -10,6 +10,9 @@
   "schedule": [
     "before 6am on Monday"
   ],
+  "minimumReleaseAge": "3 days",
+  "platformAutomerge": true,
+  "automergeType": "pr",
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
   "labels": [
@@ -17,9 +20,14 @@
   ],
   "vulnerabilityAlerts": {
     "enabled": true,
+    "minimumReleaseAge": "0 days",
     "labels": [
       "security",
       "dependencies"
+    ],
+    "automerge": false,
+    "reviewers": [
+      "Matcham89"
     ]
   },
   "customManagers": [
@@ -36,7 +44,7 @@
   ],
   "packageRules": [
     {
-      "description": "Group non-major GitHub Actions updates into a single weekly PR",
+      "description": "Auto-merge non-major GitHub Actions updates once CI, Trivy, and CodeQL pass",
       "matchManagers": [
         "github-actions"
       ],
@@ -45,31 +53,39 @@
         "patch",
         "digest"
       ],
-      "groupName": "GitHub Actions",
-      "automerge": false
+      "groupName": "GitHub Actions (minor & patch)",
+      "automerge": true
     },
     {
-      "description": "Group non-major Python dependency updates",
+      "description": "Auto-merge non-major Python dependency updates in lockstep across requirements & Colab workers",
       "matchManagers": [
-        "pip_requirements"
+        "pip_requirements",
+        "custom.regex"
       ],
       "matchUpdateTypes": [
         "minor",
         "patch"
       ],
-      "groupName": "Python dependencies",
-      "automerge": false
+      "groupName": "Python dependencies (minor & patch)",
+      "automerge": true
     },
     {
-      "description": "Require manual review on all major updates",
+      "description": "Major updates are breaking changes — never auto-merge, require explicit human review",
       "matchUpdateTypes": [
         "major"
       ],
+      "automerge": false,
       "labels": [
         "dependencies",
-        "major-update"
+        "major-update",
+        "breaking-review"
       ],
-      "automerge": false
+      "reviewers": [
+        "Matcham89"
+      ],
+      "prBodyNotes": [
+        "⚠️ **Major version update** — breaking changes are possible. Review the upstream changelog and test locally before merging."
+      ]
     }
   ]
 }

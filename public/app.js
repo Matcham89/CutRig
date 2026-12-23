@@ -23,6 +23,15 @@ import {
 
 const $ = (id) => document.getElementById(id);
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 const appState = {
   project: null,
   projects: [],
@@ -901,7 +910,7 @@ function renderAiDirectorPanel() {
     const skillBar = document.createElement('div');
     skillBar.className = 'skill-strip';
     skillBar.innerHTML = ai.activeSkills
-      .map((s) => `<span class="skill-pill">⚡ ${s}</span>`)
+      .map((s) => `<span class="skill-pill">⚡ ${escapeHtml(s)}</span>`)
       .join('');
     wrap.appendChild(skillBar);
   }
@@ -947,7 +956,7 @@ function renderAiDirectorPanel() {
       item.className = `ai-cut-item ${isApplied ? 'applied' : ''}`;
       item.innerHTML = `
         <div class="row-between">
-          <strong style="font-size:12px;color:${isApplied ? '#34d399' : '#fca5a5'}">${c.label || 'Cut'} (${formatTime(c.startMs)}–${formatTime(c.endMs)})</strong>
+          <strong style="font-size:12px;color:${isApplied ? '#34d399' : '#fca5a5'}">${escapeHtml(c.label || 'Cut')} (${formatTime(c.startMs)}–${formatTime(c.endMs)})</strong>
           <div class="row-gap">
             <button class="mini-btn" data-jump="${c.startMs}">Jump</button>
             ${isApplied
@@ -955,7 +964,7 @@ function renderAiDirectorPanel() {
               : `<button class="mini-btn danger-outline" data-cut-s="${c.startMs}" data-cut-e="${c.endMs}">Cut</button>`}
           </div>
         </div>
-        <div class="muted-small">${c.reason || ''}</div>
+        <div class="muted-small">${escapeHtml(c.reason || '')}</div>
       `;
       item.querySelector('[data-jump]').onclick = () => seekToSourceMs(c.startMs);
       const cutBtn = item.querySelector('[data-cut-s]');
@@ -1088,7 +1097,7 @@ function renderAiDirectorPanel() {
             : '<button id="btnApplyAiHook" class="btn-primary compact-btn">Enable Hook</button>'}
         </div>
       </div>
-      ${ai.hookCritique ? `<p class="muted-small" style="color:#d8b4fe">${ai.hookCritique}</p>` : ''}
+      ${ai.hookCritique ? `<p class="muted-small" style="color:#d8b4fe">${escapeHtml(ai.hookCritique)}</p>` : ''}
       <div class="hook-variants">
         ${hookOptions.map((h, i) => {
           const isSelected = isHookEnabled && activeHookText === h.text.trim();
@@ -1096,10 +1105,10 @@ function renderAiDirectorPanel() {
           return `
             <button class="hook-variant-btn ${isSelected ? 'active' : ''}" data-hook-idx="${i}">
               <div class="hook-variant-meta">
-                <span>${h.angle || 'Hook'}</span>
-                <span style="color:${isSelected ? '#34d399' : '#9ca3af'}">${isSelected ? '✓ Active' : placeLabel}</span>
+                <span>${escapeHtml(h.angle || 'Hook')}</span>
+                <span style="color:${isSelected ? '#34d399' : '#9ca3af'}">${isSelected ? '✓ Active' : escapeHtml(placeLabel)}</span>
               </div>
-              <div class="hook-variant-text">"${h.text}"</div>
+              <div class="hook-variant-text">"${escapeHtml(h.text)}"</div>
             </button>`;
         }).join('')}
       </div>
@@ -1327,7 +1336,7 @@ function renderAiDirectorPanel() {
             ${actionHtml}
           </div>
         </div>
-        <div class="muted-small">${item.idea}</div>
+        <div class="muted-small">${escapeHtml(item.idea)}</div>
       `;
 
       card.querySelector('[data-jump-beat]').onclick = () => {
@@ -1991,8 +2000,8 @@ function renderExportPostizForm() {
       const badge = providerIcons[ch.provider] || ch.provider;
       row.innerHTML = `
         <span style="display:flex;align-items:center;gap:6px;min-width:0">
-          <input type="checkbox" checked data-ch-id="${ch.id}" data-provider="${ch.provider}" data-ch-name="${ch.name}" />
-          <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><strong>${badge}</strong> <span class="muted-small">${ch.name}</span></span>
+          <input type="checkbox" checked data-ch-id="${escapeHtml(ch.id)}" data-provider="${escapeHtml(ch.provider)}" data-ch-name="${escapeHtml(ch.name)}" />
+          <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><strong>${escapeHtml(badge)}</strong> <span class="muted-small">${escapeHtml(ch.name)}</span></span>
         </span>
       `;
       const cb = row.querySelector('input');
@@ -2238,9 +2247,9 @@ function renderProjectsList() {
     const el = document.createElement('div');
     el.className = `clip-item ${appState.project?.id === proj.id ? 'active' : ''}`;
     el.innerHTML = `
-      <img class="clip-thumb" src="${proj.thumbUrl || ''}" onerror="this.style.visibility='hidden'" />
+      <img class="clip-thumb" src="${escapeHtml(proj.thumbUrl || '')}" onerror="this.style.visibility='hidden'" />
       <div class="clip-info">
-        <div class="clip-name">${proj.name}</div>
+        <div class="clip-name">${escapeHtml(proj.name)}</div>
         <div class="clip-sub">${formatTime(proj.durationMs)} • ${proj.wordCount ? `${proj.wordCount} words` : 'Not captioned'}</div>
       </div>
     `;
@@ -2299,9 +2308,9 @@ async function scanDji(force = false) {
       const resTag = clip.width >= 3800 || clip.height >= 3800 ? ' • 4K' : '';
       const isBusy = appState.activeImports.has(clip.fullPath);
       el.innerHTML = `
-        <img class="clip-thumb" src="${clip.thumbUrl || ''}" onerror="this.style.visibility='hidden'" />
+        <img class="clip-thumb" src="${escapeHtml(clip.thumbUrl || '')}" onerror="this.style.visibility='hidden'" />
         <div class="clip-info">
-          <div class="clip-name">${clip.name}</div>
+          <div class="clip-name">${escapeHtml(clip.name)}</div>
           <div class="clip-sub">${formatTime(clip.durationMs)} • ${sizeLabel}${resTag}${clip.is10Bit ? ' • 10-bit' : ''}</div>
         </div>
         <button class="mini-btn" ${isBusy ? 'disabled' : ''}>${isBusy ? 'Copying...' : 'Import'}</button>
@@ -3127,10 +3136,6 @@ function bindEvents() {
       refreshAllUi();
     };
   });
-  window.addEventListener('resize', () => {
-    fitPreviewFrameToViewport();
-    drawPlayheadAndCanvas();
-  });
   $('rngZoom').oninput = (e) => {
     if (!appState.project) return;
     pushUndo('reframe');
@@ -3523,6 +3528,7 @@ function bindEvents() {
   });
 
   window.addEventListener('resize', () => {
+    fitPreviewFrameToViewport();
     drawVideoTrack();
     renderOverlayTrack();
     drawPlayheadAndCanvas();

@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "lint": "node --check server.mjs && node --check workers/colab-worker.mjs && node --check public/app.js && node --check public/timeline.js && node --check public/caption-renderer.js && bash -n setup.sh",
+    "lint": "node --check server.mjs && node --check lib/security.mjs && node --check workers/colab-worker.mjs && node --check public/app.js && node --check public/timeline.js && node --check public/caption-renderer.js && node --check tests/cutrig.test.mjs && bash -n setup.sh",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {}

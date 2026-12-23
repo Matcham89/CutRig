@@ -155,8 +155,17 @@ def build_base_frame_filter(src_w: int, src_h: int, out_w: int, out_h: int, cut_
 
     color_mode = str(cut_config.get("colorMode", "normal"))
     lut_path = cut_config.get("lutPath")
-    if color_mode == "lut" and lut_path and os.path.isfile(lut_path):
-        safe_lut = lut_path.replace("'", "\\'").replace(":", "\\:")
+    if color_mode == "lut" and lut_path and os.path.isfile(lut_path) and str(lut_path).lower().endswith((".cube", ".3dl")):
+        safe_lut = (
+            os.path.realpath(str(lut_path))
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace(":", "\\:")
+            .replace("[", "\\[")
+            .replace("]", "\\]")
+            .replace(",", "\\,")
+            .replace(";", "\\;")
+        )
         parts.append(f"lut3d=file='{safe_lut}'")
     elif color_mode == "dlogm":
         # Clean calibrated Rec.709 punch for DJI Osmo Pocket 3 10-bit D-Log M footage

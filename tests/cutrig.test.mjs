@@ -7,29 +7,135 @@ import { fileURLToPath } from 'node:url';
 import {
   coalesceSegments,
   computeOutputDimensions,
+  cutRange,
+  editedToSourceMs,
   formatResolutionTier,
+  formatSrt,
+  getActiveZoomMultiplier,
+  groupWordsIntoCues,
+  remapCuesToRanges,
+  remapZoomBeatsToRanges,
+  resolveKeptRanges,
+  sourceToEditedMs,
+  splitSegmentsAt,
 } from '../public/timeline.js';
 import { drawCaptionFrame } from '../public/caption-renderer.js';
 import { ALLOWED_COLAB_GPUS, getColabInfo } from '../workers/colab-worker.mjs';
+import {
+  HttpError,
+  isAllowedLocalHost,
+  isAllowedLocalOrigin,
+  isPathInside,
+  isSafeHttpUrl,
+  safeDecodeUriComponent,
+  sanitizeProjectPatch,
+  validateProjectId,
+  validateWhisperModel,
+} from '../lib/security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-test('coalesceSegments merges touching segments losslessly on cut undo', () => {
-  const segs = [
-    { id: 's0', startMs: 0, endMs: 5000, isDeleted: false },
-    { id: 's1', startMs: 5000, endMs: 10000, isDeleted: false },
-    { id: 's2', startMs: 10000, endMs: 15000, isDeleted: true },
-    { id: 's3', startMs: 15000, endMs: 20000, isDeleted: false },
-  ];
-  const merged = coalesceSegments(segs);
-  assert.equal(merged.length, 3);
-  assert.equal(merged[0].startMs, 0);
-  assert.equal(merged[0].endMs, 10000);
-  assert.equal(merged[1].isDeleted, true);
-  assert.equal(merged[2].startMs, 15000);
-  assert.equal(merged[2].endMs, 20000);
+// ---- Security & Path Validation Tests ----
+
+test('isPathInside prevents sibling-prefix and .. directory traversal', () => {
+  assert.equal(isPathInside('/tmp/exports', '/tmp/exports/out.mp4'), true);
+  assert.equal(isPathInside('/tmp/exports', '/tmp/exports'), true);
+  assert.equal(isPathInside('/tmp/exports', '/tmp/exports-other/out.mp4'), false);
+  assert.equal(isPathInside('/tmp/exports', '/tmp/exports/../secrets.json'), false);
 });
+
+test('validateProjectId rejects encoded traversal and accepts valid IDs', () => {
+  assert.equal(validateProjectId('proj_abc123_def'), 'proj_abc123_def');
+  assert.throws(() => validateProjectId('..%2F..%2Fetc'), HttpError);
+  assert.throws(() => validateProjectId('../bad'), HttpError);
+  assert.throws(() => validateProjectId('%E0%A4%A'), HttpError);
+  assert.equal(safeDecodeUriComponent('%E0%A4%A'), null);
+});
+
+test('Host and Origin guards block DNS rebinding and cross-site CSRF', () => {
+  assert.equal(isAllowedLocalHost('127.0.0.1:4173', 4173), true);
+  assert.equal(isAllowedLocalHost('localhost:4173', 4173), true);
+  assert.equal(isAllowedLocalHost('evil.example:4173', 4173), false);
+
+  assert.equal(isAllowedLocalOrigin('http://127.0.0.1:4173', 'same-origin', 4173), true);
+  assert.equal(isAllowedLocalOrigin(undefined, undefined, 4173), true);
+  assert.equal(isAllowedLocalOrigin('https://attacker.example', 'cross-site', 4173), false);
+  assert.equal(isAllowedLocalOrigin('http://127.0.0.1:9999', 'same-site', 4173), false);
+});
+
+test('sanitizeProjectPatch strips immutable server fields and invalid LUTs', () => {
+  const clean = sanitizeProjectPatch({
+    name: 'My Edit',
+    videoPath: '/etc/passwd',
+    id: 'hijack',
+    cutConfig: { aspectPreset: '16:9', lutPath: '/etc/passwd' },
+  });
+  assert.equal(clean.name, 'My Edit');
+  assert.equal('videoPath' in clean, false);
+  assert.equal('id' in clean, false);
+  assert.equal(clean.cutConfig.lutPath, '');
+  assert.equal(isSafeHttpUrl('https://postiz.example.com'), true);
+  assert.equal(isSafeHttpUrl('file:///etc/passwd'), false);
+});
+
+test('validateWhisperModel enforces model allowlist', () => {
+  assert.equal(validateWhisperModel('large-v3-turbo'), 'large-v3-turbo');
+  assert.throws(() => validateWhisperModel('--evil-flag'), HttpError);
+});
+
+// ---- Timeline & Remapping Tests ----
+
+test('coalesceSegments, cutRange, splitSegmentsAt, and gapless mapping work cleanly', () => {
+  const base = [{ id: 's0', startMs: 0, endMs: 20000, isDeleted: false }];
+  const afterCut = cutRange(base, 5000, 10000);
+  const kept = resolveKeptRanges(20000, { trimStartMs: 0, trimEndMs: 20000, autoCutSilences: false }, [], afterCut);
+  assert.deepEqual(kept, [
+    { startMs: 0, endMs: 5000 },
+    { startMs: 10000, endMs: 20000 },
+  ]);
+  assert.equal(editedToSourceMs(6000, kept), 11000);
+  assert.equal(sourceToEditedMs(11000, kept), 6000);
+
+  const restored = coalesceSegments(afterCut.map((s) => ({ ...s, isDeleted: false })));
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].startMs, 0);
+  assert.equal(restored[0].endMs, 20000);
+
+  const split = splitSegmentsAt(base, 8000);
+  assert.equal(split.length, 2);
+});
+
+test('zoom beats and cues remap accurately across cuts and export clean SRT', () => {
+  const kept = [
+    { startMs: 0, endMs: 4000 },
+    { startMs: 8000, endMs: 12000 },
+  ];
+  const words = [
+    { id: 'w0', text: 'Hello', startMs: 500, endMs: 1000 },
+    { id: 'w1', text: 'world.', startMs: 1050, endMs: 1600 },
+    { id: 'w2', text: 'Cut', startMs: 5000, endMs: 5500 },
+    { id: 'w3', text: 'Next.', startMs: 9000, endMs: 9500 },
+  ];
+  const cues = groupWordsIntoCues(words, 4);
+  const remapped = remapCuesToRanges(cues, kept);
+  assert.equal(remapped.length, 2);
+  assert.equal(remapped[1].words[0].startMs, 5000);
+
+  const srt = formatSrt(remapped);
+  assert.match(srt, /00:00:00,500 --> 00:00:01,600/);
+  assert.match(srt, /Next\./);
+
+  const beats = remapZoomBeatsToRanges(
+    [{ id: 'zb1', startMs: 8500, endMs: 11500, scale: 1.12, mode: 'punch' }],
+    kept,
+  );
+  assert.equal(beats.length, 1);
+  assert.equal(beats[0].startMs, 4500);
+  assert.equal(getActiveZoomMultiplier(beats, 5000), 1.12);
+});
+
+// ---- Resolution Parity & Caption Toggle Tests ----
 
 test('computeOutputDimensions preserves native 4K, 3K, 1080p for 16:9 and 9:16', () => {
   assert.deepEqual(computeOutputDimensions(3840, 2160, '16:9'), { width: 3840, height: 2160 });
@@ -42,7 +148,7 @@ test('computeOutputDimensions preserves native 4K, 3K, 1080p for 16:9 and 9:16',
   assert.equal(formatResolutionTier(1080, 1920), '1080p');
 });
 
-test('Python exporter.py compute_output_dimensions matches JS timeline.js', () => {
+test('Python exporter.py compute_output_dimensions and bitrates match JS timeline.js', () => {
   const cases = [
     [3840, 2160, '16:9'],
     [3840, 2160, '9:16'],
@@ -54,16 +160,22 @@ test('Python exporter.py compute_output_dimensions matches JS timeline.js', () =
   const pyCode = [
     'import json, sys',
     `sys.path.insert(0, ${JSON.stringify(REPO_ROOT)})`,
-    'from exporter import compute_output_dimensions',
+    'from exporter import compute_output_dimensions, choose_target_bitrate_mbps, coalesce_ranges',
     `cases = ${JSON.stringify(cases)}`,
-    'print(json.dumps([list(compute_output_dimensions(w, h, a)) for w, h, a in cases]))',
+    'dims = [list(compute_output_dimensions(w, h, a)) for w, h, a in cases]',
+    'br_4k = list(choose_target_bitrate_mbps(3840, 2160, 60_000_000))',
+    'merged = coalesce_ranges([{"startMs": 0, "endMs": 1000}, {"startMs": 1010, "endMs": 2000}])',
+    'print(json.dumps({"dims": dims, "br_4k": br_4k, "merged": merged}))',
   ].join('\n');
   const pyOut = JSON.parse(execFileSync('python3', ['-c', pyCode], { encoding: 'utf8' }));
   for (let i = 0; i < cases.length; i++) {
     const [w, h, a] = cases[i];
     const js = computeOutputDimensions(w, h, a);
-    assert.deepEqual(pyOut[i], [js.width, js.height], `Mismatch for ${w}x${h} ${a}`);
+    assert.deepEqual(pyOut.dims[i], [js.width, js.height], `Mismatch for ${w}x${h} ${a}`);
   }
+  assert.ok(pyOut.br_4k[0] >= 45 && pyOut.br_4k[0] <= 80);
+  assert.equal(pyOut.merged.length, 1);
+  assert.equal(pyOut.merged[0].endMs, 2000);
 });
 
 test('drawCaptionFrame honors showCaptions toggle without affecting hooks', () => {
