@@ -206,7 +206,7 @@ export async function runColabJob({
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'cutrig_colab_'));
   const cfgPath = path.join(tmpDir, 'sessions.json');
   const baseArgs = buildColabBaseArgs(cfgPath, authMode);
-  let sessionAllocated = false;
+  let sessionAttempted = false;
 
   const emit = (stage, progress) => {
     if (typeof onProgress === 'function') {
@@ -215,12 +215,12 @@ export async function runColabJob({
   };
 
   try {
-    // 1. Provision fresh VM
+    // 1. Provision fresh VM (mark sessionAttempted before spawning so timeouts still tear down)
     emit(`colab_provisioning_${normalizedGpu.toLowerCase()}`, 0.14);
     const newArgs = [...baseArgs, 'new', '-s', sessionName];
     if (normalizedGpu !== 'CPU') newArgs.push('--gpu', normalizedGpu);
+    sessionAttempted = true;
     await execColabCmd(bin, newArgs, { timeoutMs: 120000 });
-    sessionAllocated = true;
 
     // 2. Upload minimal local payloads (e.g., extracted audio / trimmed segment)
     if (uploads.length > 0) {
@@ -277,7 +277,7 @@ export async function runColabJob({
     return { ok: true, sessionName, gpu: normalizedGpu, stdout: execResult.stdout };
   } finally {
     // 5. GUARANTEED VM shutdown so CutRig never leaks Colab compute units
-    if (sessionAllocated) {
+    if (sessionAttempted) {
       emit('colab_releasing_gpu', 0.96);
       try {
         await execColabCmd(bin, [...baseArgs, 'stop', '-s', sessionName], { timeoutMs: 30000 });

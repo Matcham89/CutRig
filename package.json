@@ -1,6 +1,6 @@
 {
   "name": "cutrig",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local-first, bring-your-own-AI video editing rig for macOS / Apple Silicon",
   "type": "module",
   "license": "MIT",

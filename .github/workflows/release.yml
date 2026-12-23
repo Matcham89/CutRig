@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Resolve Release Tag
         id: meta
@@ -39,6 +41,11 @@ jobs:
           fi
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "Tag must match vX.Y.Z (got '$TAG')"
+            exit 1
+          fi
+          PKG_VER="v$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")"
+          if [ "$TAG" != "$PKG_VER" ]; then
+            echo "Release tag ($TAG) must match package.json version ($PKG_VER)"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -78,6 +85,7 @@ jobs:
             lib \
             public \
             skills \
+            tests \
             workers \
             "$STAGE/"
 

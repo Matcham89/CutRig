@@ -118,6 +118,8 @@ def main():
     input_audio = os.environ.get("INPUT_AUDIO", "/content/audio.mp3")
     output_json = os.environ.get("OUTPUT_JSON", "/content/words.json")
     model_name = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
+    raw_lang = os.environ.get("CUTRIG_LANGUAGE", "en").strip()
+    lang_arg = "en" if model_name.endswith(".en") else (None if (not raw_lang or raw_lang.lower() == "auto") else raw_lang)
 
     if not os.path.isfile(input_audio):
         raise FileNotFoundError(f"Uploaded audio file missing: {input_audio}")
@@ -147,7 +149,7 @@ def main():
     emit("colab_transcribing_gpu", 0.58)
     segments_gen, info = model.transcribe(
         audio_np,
-        language="en",
+        language=lang_arg,
         beam_size=5,
         vad_filter=True,
         word_timestamps=True,

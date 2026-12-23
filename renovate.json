@@ -77,6 +77,18 @@
       "automerge": false
     },
     {
+      "description": "Keep Colab worker requirements.txt and whisperx_gpu.py inline pins grouped by package on major updates",
+      "matchManagers": [
+        "pip_requirements",
+        "custom.regex"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": "{{depName}} (major)",
+      "automerge": false
+    },
+    {
       "description": "Major updates are breaking changes — never auto-merge, require explicit human review",
       "matchUpdateTypes": [
         "major"

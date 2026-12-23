@@ -4,6 +4,11 @@
 
 import { $, escapeHtml, showToast } from './ui-utils.js';
 
+export function extractHashtagsFromText(text, fallbackTags = []) {
+  const matches = String(text || '').match(/#[A-Za-z0-9_]+/g);
+  return matches && matches.length ? [...new Set(matches)] : fallbackTags;
+}
+
 export function canonicalProviderKey(provider) {
   const p = String(provider || '').toLowerCase();
   if (p.startsWith('instagram')) return 'instagram';
