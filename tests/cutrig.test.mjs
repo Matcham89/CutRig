@@ -32,6 +32,13 @@ import {
   validateProjectId,
   validateWhisperModel,
 } from '../lib/security.mjs';
+import {
+  extractJsonObject,
+  normalizeDirectorResult,
+  splitCommandArgs,
+} from '../lib/ai-director.mjs';
+import { buildPostizSettings, fitYoutubeTags } from '../lib/postiz.mjs';
+import { createAppServer } from '../server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -222,4 +229,35 @@ test('Colab worker exports supported GPUs and non-blocking status probe', () => 
   const info = getColabInfo();
   assert.equal(typeof info.installed, 'boolean');
   assert.ok(['oauth2', 'adc'].includes(info.authMode));
+});
+
+test('AI Director helpers parse fenced JSON, split CLI args, and normalize beats', () => {
+  const parsed = extractJsonObject('```json\n{"openingHook":"Test Hook","brollSuggestions":[{"timeMs":5000,"visualIdea":"Subtle punch-in on key stat"}]}\n```');
+  assert.equal(parsed.openingHook, 'Test Hook');
+  assert.deepEqual(splitCommandArgs('claude -p --model "sonnet 4"'), ['claude', '-p', '--model', 'sonnet 4']);
+  const norm = normalizeDirectorResult(parsed, { provider: 'claude' });
+  assert.equal(norm.openingHooks.length, 1);
+  assert.equal(norm.brollSuggestions[0].actionType, 'punch_in');
+  assert.equal(norm.brollSuggestions[0].endMs, 8000);
+});
+
+test('Postiz helpers enforce YouTube tag cap and platform defaults', () => {
+  const manyTags = Array.from({ length: 80 }, (_, i) => `#tag_number_${i}_extra`);
+  const fitted = fitYoutubeTags(manyTags);
+  const totalLen = fitted.reduce((acc, t) => acc + t.label.length, 0);
+  assert.ok(totalLen <= 490);
+
+  const yt = buildPostizSettings('youtube', { title: 'My Video', tags: ['#ai', '#devops'] }, { youtubePrivacy: 'public' });
+  assert.equal(yt.__type, 'youtube');
+  assert.equal(yt.type, 'public');
+  assert.equal(yt.made_with_ai, false);
+  assert.equal(yt.selfDeclaredMadeForKids, 'no');
+
+  const tt = buildPostizSettings('tiktok', { title: 'My Video' }, { tiktokMethod: 'UPLOAD' });
+  assert.equal(tt.content_posting_method, 'UPLOAD');
+  assert.equal(tt.privacy_level, 'SELF_ONLY');
+});
+
+test('server.mjs exports createAppServer cleanly without binding on import', () => {
+  assert.equal(typeof createAppServer, 'function');
 });

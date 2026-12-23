@@ -11,8 +11,7 @@
     "before 6am on Monday"
   ],
   "minimumReleaseAge": "3 days",
-  "platformAutomerge": true,
-  "automergeType": "pr",
+  "automerge": false,
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
   "labels": [
@@ -44,7 +43,7 @@
   ],
   "packageRules": [
     {
-      "description": "Auto-merge non-major GitHub Actions updates once CI, Trivy, and CodeQL pass",
+      "description": "Group non-major GitHub Actions updates into one reviewable weekly PR",
       "matchManagers": [
         "github-actions"
       ],
@@ -54,10 +53,14 @@
         "digest"
       ],
       "groupName": "GitHub Actions (minor & patch)",
-      "automerge": true
+      "labels": [
+        "dependencies",
+        "minor-patch"
+      ],
+      "automerge": false
     },
     {
-      "description": "Auto-merge non-major Python dependency updates in lockstep across requirements & Colab workers",
+      "description": "Group non-major Python dependency updates in lockstep across requirements & Colab workers",
       "matchManagers": [
         "pip_requirements",
         "custom.regex"
@@ -67,7 +70,11 @@
         "patch"
       ],
       "groupName": "Python dependencies (minor & patch)",
-      "automerge": true
+      "labels": [
+        "dependencies",
+        "minor-patch"
+      ],
+      "automerge": false
     },
     {
       "description": "Major updates are breaking changes — never auto-merge, require explicit human review",
