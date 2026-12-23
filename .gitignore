@@ -1,0 +1,19 @@
+# Local secrets & user settings (NEVER commit)
+.postiz-config.json
+.gemini-key
+.studio-settings.json
+.studio-paths.json
+.env
+.env.*
+
+# User media, projects, exports & caches
+inbox/
+overlays/
+projects/
+exports/
+.thumbs/
+.venv/
+__pycache__/
+*.pyc
+*.log
+.DS_Store

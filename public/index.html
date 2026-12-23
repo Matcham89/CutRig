@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CutRig — Local-First Video Editor</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Toolbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-name">CutRig</span>
+          <span class="brand-tag">LOCAL STUDIO</span>
+        </div>
+        <div class="history-btns">
+          <button id="btnUndo" class="icon-btn" title="Undo (Cmd+Z)" disabled>↩ Undo</button>
+          <button id="btnRedo" class="icon-btn" title="Redo (Cmd+Shift+Z)" disabled>↪ Redo</button>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <span id="projectTitle" class="project-title">No clip loaded</span>
+        <span id="projectMeta" class="project-meta">Plug in a camera via USB-C, insert an SD card, or drop a video</span>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btnCaptionsToggle" class="btn-subtle" title="Show or hide burned-in caption overlay on video (preview & export). Audio still transcribes for AI Director & .SRT.">💬 Caption Overlay: ON</button>
+        <button id="btnColabToggle" class="btn-subtle hidden" title="Click to toggle WhisperX before importing: Local CPU vs optional Google Colab T4 GPU">💻 Whisper: CPU</button>
+        <button id="btnPathsSettings" class="btn-subtle" title="Configure drive mount, projects, exports & skills folders">⚙️ Paths</button>
+        <button id="btnGeminiKey" class="btn-subtle">🤖 AI CLI Ready</button>
+        <button id="btnPostizSettings" class="btn-subtle">🚀 Postiz (Optional)</button>
+        <button id="btnPublishLatest" class="btn-subtle hidden" title="Publish your latest exported MP4 via Postiz">📤 Publish Last</button>
+        <button id="btnRunAi" class="btn-gold" disabled>✨ AI Director</button>
+        <button id="btnExport" class="btn-primary" disabled>⬇ Export MP4</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Studio Body -->
+    <main class="studio-grid">
+      <!-- Left Rail: DJI Pocket 3 Auto-Detect & Media Library -->
+      <aside class="left-rail">
+        <section class="card dji-card">
+          <div class="card-head">
+            <div class="dji-title">
+              <span id="djiDot" class="status-dot"></span>
+              <span>Camera / SD Card</span>
+            </div>
+            <div class="row-gap">
+              <button id="btnEjectDji" class="mini-btn danger-outline hidden" title="Safely eject mounted camera or SD card">⏏ Eject</button>
+              <button id="btnScanDji" class="mini-btn">Scan</button>
+            </div>
+          </div>
+          <div id="djiStatus" class="muted-small">Checking /Volumes for USB-C cameras &amp; SD cards...</div>
+          <div id="djiImportProgressWrap" class="progress-box hidden" style="margin:6px 0">
+            <div id="djiImportProgressLabel" class="muted-small">Importing clip...</div>
+            <div class="progress-track"><div id="djiImportProgressFill" class="progress-fill"></div></div>
+          </div>
+          <div id="djiClipsList" class="clip-list"></div>
+        </section>
+
+        <section class="card upload-card" id="dropZone">
+          <input type="file" id="fileVideoInput" accept="video/*" hidden />
+          <button id="btnPickVideo" class="btn-outline full-w">+ Import Local Video</button>
+          <p class="muted-small center">or drag &amp; drop any MP4 / MOV here</p>
+        </section>
+
+        <section class="card projects-card">
+          <div class="card-head">
+            <span>Recent Projects</span>
+            <span id="projectCount" class="badge">0</span>
+          </div>
+          <div id="projectsList" class="clip-list"></div>
+        </section>
+      </aside>
+
+      <!-- Center Stage: Video Preview + Multi-Track Timeline -->
+      <section class="center-stage">
+        <div id="emptyStage" class="empty-stage">
+          <div class="empty-hero">
+            <div class="pill-badge">Local FFmpeg VideoToolbox • WhisperX Captions • Any Headless AI CLI</div>
+            <h1>Camera / SD Card → Ready-to-Post Shorts</h1>
+            <p>Plug in a camera via USB-C, insert an SD card, or drop any clip to auto-generate word-level captions, direct cuts/hooks/zooms with your preferred headless AI CLI (Antigravity, Claude, Codex, OpenCode, or custom), add photo/video overlays, and export at native 4K or 1080p.</p>
+            <button id="btnEmptyPick" class="btn-primary large-btn">Import a Video Clip</button>
+          </div>
+        </div>
+
+        <div id="workspaceStage" class="workspace-stage hidden">
+          <!-- Preview Viewport -->
+          <div class="preview-wrap">
+            <div id="previewFrame" class="preview-frame aspect-9-16">
+              <video id="mainVideo" playsinline preload="auto"></video>
+              <div id="videoOverlaysLayer" class="overlays-layer"></div>
+              <canvas id="captionCanvas" class="caption-canvas"></canvas>
+              <div id="previewHint" class="preview-hint hidden"></div>
+            </div>
+          </div>
+
+          <!-- Interactive Multi-Track Edit Banner -->
+          <div class="timeline-banner">
+            <div class="transport-row">
+              <div class="transport-left">
+                <button id="btnPlay" class="play-btn" title="Space to play/pause">▶</button>
+                <span id="timeReadout" class="time-readout">0:00.0 / 0:00.0</span>
+                <span id="joinedBadge" class="joined-badge hidden"></span>
+              </div>
+              <div class="transport-right">
+                <div id="quickAspectPills" class="pill-group" style="margin:0">
+                  <button class="pill-btn" data-aspect="16:9" title="Widescreen 16:9 (YouTube / Long-form)">16:9</button>
+                  <button class="pill-btn" data-aspect="9:16" title="Vertical 9:16 (Shorts / Reels / TikTok)">9:16</button>
+                </div>
+                <button id="btnQuickSplit" class="mini-btn" title="Shortcut: S">✂ Split</button>
+                <button id="btnQuickCut" class="mini-btn danger-outline" title="Cut selected amber range">Cut Selection</button>
+              </div>
+            </div>
+
+            <div id="tracksSurface" class="tracks-surface">
+              <!-- Track 1: Main Video Track -->
+              <div id="videoTrack" class="track video-track">
+                <canvas id="videoTrackCanvas" class="track-canvas"></canvas>
+                <span class="track-label">VIDEO</span>
+              </div>
+
+              <!-- Track 2: Photo & Video Overlays Track -->
+              <div id="overlayTrack" class="track overlay-track hidden">
+                <span class="track-label">OVERLAYS</span>
+                <div id="overlayTrackBars" class="overlay-bars-host"></div>
+              </div>
+
+              <!-- Playhead Needle -->
+              <div id="playheadNeedle" class="playhead-needle">
+                <div class="playhead-knob"></div>
+                <div class="playhead-line"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Inspector: 4 Studio Tabs -->
+      <aside class="right-inspector">
+        <div class="tabs-bar">
+          <button class="tab-btn active" data-tab="ai">✨ AI Director</button>
+          <button class="tab-btn" data-tab="captions">Captions</button>
+          <button class="tab-btn" data-tab="style">Style</button>
+          <button class="tab-btn" data-tab="cut">Overlay &amp; Cut</button>
+        </div>
+
+        <!-- TAB 1: HEADLESS AI CLI DIRECTOR -->
+        <div id="tab-ai" class="tab-panel active">
+          <div class="panel-block">
+            <label class="field-label">Headless AI CLI / Backend</label>
+            <select id="aiProviderSelect" class="select-compact full-w">
+              <option value="antigravity">Antigravity CLI (agy)</option>
+              <option value="claude">Claude Code CLI (claude -p)</option>
+              <option value="codex">Codex CLI (codex exec)</option>
+              <option value="opencode">OpenCode CLI (opencode run)</option>
+              <option value="custom_cli">Custom Headless CLI (stdin)</option>
+              <option value="gemini_api">Gemini Developer API Key (Optional)</option>
+            </select>
+
+            <div id="agyOptionsWrap">
+              <label class="field-label">Reasoning Depth</label>
+              <select id="agyEffortSelect" class="select-compact full-w">
+                <option value="low">Fast (~3s • Low effort)</option>
+                <option value="medium">Balanced (Medium effort)</option>
+                <option value="high">Deep Editorial Pass (High effort)</option>
+              </select>
+            </div>
+
+            <div id="opencodeOptionsWrap" class="hidden">
+              <label class="field-label">OpenCode Model (Optional)</label>
+              <input id="inputOpencodeModel" type="text" class="text-input full-w" placeholder="Leave blank for default, or e.g. anthropic/claude-sonnet-4" />
+            </div>
+
+            <div id="customCliOptionsWrap" class="hidden">
+              <label class="field-label">Headless Command (reads prompt from stdin)</label>
+              <input id="inputCustomCliCmd" type="text" class="text-input full-w" placeholder="e.g. ollama run qwen3  or  llm -m gpt-4o" />
+            </div>
+
+            <div id="geminiApiOptionsWrap" class="hidden">
+              <div class="row-between">
+                <label class="field-label">Gemini API Model</label>
+                <button id="btnRefreshModels" class="mini-btn">Validate Live</button>
+              </div>
+              <select id="geminiModelSelect" class="select-compact full-w">
+                <option value="gemini-3.8-flash">Gemini 3.8 Flash (Recommended GA)</option>
+                <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
+                <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview</option>
+              </select>
+            </div>
+
+            <button id="btnAiAnalyze" class="btn-gold full-w" disabled>✨ Direct Clip with AI</button>
+            <div id="aiProgressWrap" class="ai-progress-box hidden">
+              <div class="row-between">
+                <div class="row-gap">
+                  <span class="ai-spinner"></span>
+                  <strong id="aiProgressStage" style="font-size:12px">Starting AI Director...</strong>
+                </div>
+                <span id="aiProgressElapsed" class="ai-elapsed">0.0s</span>
+              </div>
+              <div class="progress-track">
+                <div id="aiProgressFill" class="progress-fill ai-progress-animated"></div>
+              </div>
+              <div id="aiProgressDetail" class="muted-small">Running headless CLI locally</div>
+            </div>
+            <p id="aiStatusText" class="muted-small">Uses your installed headless AI CLI (Antigravity, Claude, Codex, OpenCode, or custom) + editable Markdown skills in <code>skills/</code> to spot bad takes, pick punch-in zooms, craft 3 hooks, and draft per-platform copy.</p>
+          </div>
+          <div id="aiResults" class="ai-results hidden"></div>
+        </div>
+
+        <!-- TAB 2: CAPTIONS -->
+        <div id="tab-captions" class="tab-panel">
+          <div class="panel-block">
+            <div class="row-between" style="gap:6px">
+              <select id="txEngineSelect" class="select-compact" style="flex:1" title="Run locally on CPU or optionally burst audio-only to a Google Colab NVIDIA GPU">
+                <option value="local">💻 Local CPU (WhisperX)</option>
+                <option value="colab:T4">⚡ Colab T4 GPU (Optional)</option>
+                <option value="colab:L4">⚡ Colab L4 GPU (Optional)</option>
+              </select>
+              <button id="btnCheckColab" class="mini-btn" title="Check Colab CLI sign-in without allocating a GPU">Test Colab</button>
+            </div>
+            <div class="row-between" style="margin-top:8px; gap:6px">
+              <select id="whisperModelSelect" class="select-compact" style="flex:1">
+                <option value="large-v3">Local WhisperX large-v3 (Best)</option>
+                <option value="small.en">Local WhisperX small.en (Fast)</option>
+                <option value="base.en">Local WhisperX base.en (Fastest)</option>
+              </select>
+              <button id="btnTranscribe" class="btn-primary compact-btn" disabled>Auto-Caption</button>
+              <button id="btnDownloadSrt" class="mini-btn" disabled>.SRT</button>
+            </div>
+            <label class="check-row" style="margin-top:8px" title="Turn off for long-form YouTube videos to keep your transcript for AI Director & .SRT without burning a caption overlay onto the video">
+              <input id="chkShowCaptions" type="checkbox" checked />
+              <span>Caption Overlay on Video (Preview &amp; Export)</span>
+            </label>
+            <div id="colabStatusHint" class="muted-small" style="margin-top:5px"></div>
+          </div>
+          <div id="txProgressWrap" class="progress-box hidden">
+            <div id="txProgressLabel" class="muted-small">Starting WhisperX...</div>
+            <div class="progress-track"><div id="txProgressFill" class="progress-fill"></div></div>
+          </div>
+          <div id="captionsSummary" class="muted-small"></div>
+          <div id="cuesList" class="cues-list"></div>
+        </div>
+
+        <!-- TAB 3: STYLE & DJI COLOR -->
+        <div id="tab-style" class="tab-panel">
+          <div class="panel-block">
+            <label class="field-label">Caption Style Preset</label>
+            <div id="presetGrid" class="preset-grid"></div>
+          </div>
+
+          <div class="panel-block">
+            <div class="slider-row">
+              <label>Text Size</label><span id="valFontSize">100%</span>
+            </div>
+            <input id="rngFontSize" type="range" min="0.75" max="1.45" step="0.02" value="1.0" />
+
+            <div class="slider-row">
+              <label>Vertical Position</label><span id="valVertPos">74%</span>
+            </div>
+            <input id="rngVertPos" type="range" min="0.18" max="0.86" step="0.01" value="0.74" />
+
+            <div class="slider-row">
+              <label>Words per Cue</label><span id="valMaxWords">4 words</span>
+            </div>
+            <input id="rngMaxWords" type="range" min="2" max="6" step="1" value="4" />
+
+            <label class="check-row">
+              <input id="chkUppercase" type="checkbox" />
+              <span>ALL CAPS</span>
+            </label>
+            <label class="check-row">
+              <input id="chkSafeZones" type="checkbox" />
+              <span>Shorts / Reels Safe-Zone Guides (preview only)</span>
+            </label>
+          </div>
+
+          <div class="panel-block">
+            <label class="field-label">Opening Hook Card</label>
+            <label class="check-row">
+              <input id="chkShowHook" type="checkbox" />
+              <span>Show opening hook headline</span>
+            </label>
+            <input id="txtHookHeadline" type="text" class="text-input" placeholder="e.g. Stop Editing Shorts Like This..." />
+
+            <div class="hook-placement-box">
+              <label class="field-label">Hook Placement</label>
+              <div id="hookPosPills" class="pill-group">
+                <button class="pill-btn" data-hook-pos="top_center">Top Center</button>
+                <button class="pill-btn" data-hook-pos="upper_left">Upper Left</button>
+                <button class="pill-btn" data-hook-pos="center">Center</button>
+                <button class="pill-btn" data-hook-pos="above_captions">Above Captions</button>
+              </div>
+              <div class="slider-row">
+                <label>Hook Vertical Position</label><span id="valHookY">16%</span>
+              </div>
+              <input id="rngHookY" type="range" min="0.08" max="0.82" step="0.01" value="0.16" />
+              <div class="slider-row">
+                <label>Hook Horizontal Position</label><span id="valHookX">50%</span>
+              </div>
+              <input id="rngHookX" type="range" min="0.18" max="0.82" step="0.01" value="0.50" />
+              <div class="slider-row">
+                <label>Hook Size</label><span id="valHookScale">100%</span>
+              </div>
+              <input id="rngHookScale" type="range" min="0.70" max="1.45" step="0.02" value="1.0" />
+              <div class="slider-row">
+                <label>Hook Duration</label><span id="valHookDur">2.8s</span>
+              </div>
+              <input id="rngHookDur" type="range" min="1200" max="6000" step="100" value="2800" />
+            </div>
+          </div>
+
+          <div class="panel-block">
+            <label class="field-label">Camera Color Profile</label>
+            <div id="colorModePills" class="pill-group">
+              <button class="pill-btn active" data-color="normal">Normal Rec.709</button>
+              <button class="pill-btn" data-color="dlogm">Log / D-Log M</button>
+              <button class="pill-btn" data-color="vivid">Vivid</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: OVERLAY & CUT -->
+        <div id="tab-cut" class="tab-panel">
+          <!-- Cut Out Middle Section -->
+          <div class="panel-block cut-box">
+            <div class="row-between">
+              <strong class="section-title">Cut Out Middle Section</strong>
+              <span id="cutRangeReadout" class="gold-text">0:00.0 – 0:00.0</span>
+            </div>
+            <p class="muted-small">Drag the amber bracket on the timeline (middle slides, edges resize), or set from playhead:</p>
+            <div class="row-gap">
+              <button id="btnCutStartNow" class="mini-btn">Start = Now</button>
+              <button id="btnCutEndNow" class="mini-btn">End = Now</button>
+              <button id="btnApplyCut" class="btn-danger compact-btn flex-1">✂ Cut Out</button>
+            </div>
+            <div id="removedCutsWrap" class="removed-cuts"></div>
+          </div>
+
+          <!-- Trim & Auto-Cut Silences -->
+          <div class="panel-block">
+            <div class="row-between">
+              <strong class="section-title">Trim &amp; Dead Air</strong>
+              <button id="btnResetCuts" class="mini-btn">Reset Cuts</button>
+            </div>
+            <label class="check-row">
+              <input id="chkAutoSilence" type="checkbox" />
+              <span id="lblAutoSilence">Auto-Cut Silences / Dead Air</span>
+            </label>
+            <div class="slider-row">
+              <label>Trim Front</label><span id="valTrimStart">0:00.0</span>
+            </div>
+            <input id="rngTrimStart" type="range" min="0" max="1000" step="50" value="0" />
+            <div class="slider-row">
+              <label>Trim Back</label><span id="valTrimEnd">0:00.0</span>
+            </div>
+            <input id="rngTrimEnd" type="range" min="0" max="1000" step="50" value="1000" />
+          </div>
+
+          <!-- Crop & Reframe -->
+          <div class="panel-block">
+            <div class="row-between">
+              <strong class="section-title">Crop &amp; Zoom Frame</strong>
+              <div class="row-gap">
+                <button id="btnAddPunchHere" class="mini-btn">+ Punch-In Here</button>
+                <button id="btnResetReframe" class="mini-btn">Reset</button>
+              </div>
+            </div>
+            <div id="aspectPills" class="pill-group">
+              <button class="pill-btn" data-aspect="16:9">16:9</button>
+              <button class="pill-btn active" data-aspect="9:16">9:16</button>
+              <button class="pill-btn" data-aspect="4:5">4:5</button>
+              <button class="pill-btn" data-aspect="1:1">1:1</button>
+              <button class="pill-btn" data-aspect="original">Original</button>
+            </div>
+            <div class="slider-row"><label>Zoom</label><span id="valZoom">1.00x</span></div>
+            <input id="rngZoom" type="range" min="1.0" max="2.5" step="0.02" value="1.0" />
+            <div class="slider-row"><label>Pan X</label><span id="valPanX">0%</span></div>
+            <input id="rngPanX" type="range" min="-0.45" max="0.45" step="0.01" value="0" />
+            <div class="slider-row"><label>Pan Y</label><span id="valPanY">0%</span></div>
+            <input id="rngPanY" type="range" min="-0.45" max="0.45" step="0.01" value="0" />
+            <div id="appliedZoomBeatsWrap" class="removed-cuts"></div>
+          </div>
+
+          <!-- Photo & Video Overlays -->
+          <div class="panel-block">
+            <div class="row-between">
+              <strong class="section-title">Photo &amp; Video Overlays</strong>
+              <input type="file" id="fileOverlayInput" accept="image/*,video/*" hidden />
+              <button id="btnAddOverlay" class="btn-primary compact-btn">+ Add Photo / Video</button>
+            </div>
+            <div id="overlaysList" class="chip-row"></div>
+            <div id="overlayInspector" class="overlay-inspector hidden">
+              <div class="row-gap">
+                <button class="mini-btn" data-ov-place="top">Top Card</button>
+                <button class="mini-btn" data-ov-place="corner">Corner</button>
+                <button class="mini-btn" data-ov-place="pip">Center PiP</button>
+                <button class="mini-btn" data-ov-place="full">Full B-Roll</button>
+              </div>
+              <div class="row-gap">
+                <button id="btnOvMovePlayhead" class="mini-btn flex-1">Move to Playhead</button>
+                <button id="btnOvDelete" class="mini-btn danger-outline">Delete</button>
+              </div>
+              <label class="field-label">Overlay Crop</label>
+              <div id="ovCropPills" class="pill-group">
+                <button class="pill-btn" data-ov-crop="original">Original</button>
+                <button class="pill-btn" data-ov-crop="1:1">1:1</button>
+                <button class="pill-btn" data-ov-crop="16:9">16:9</button>
+                <button class="pill-btn" data-ov-crop="9:16">9:16</button>
+              </div>
+              <div class="slider-row"><label>Size</label><span id="valOvSize">52%</span></div>
+              <input id="rngOvSize" type="range" min="0.16" max="1.0" step="0.02" value="0.52" />
+              <div class="slider-row"><label>Corners</label><span id="valOvCorner">8%</span></div>
+              <input id="rngOvCorner" type="range" min="0" max="0.35" step="0.01" value="0.08" />
+              <div class="slider-row"><label>Opacity</label><span id="valOvOpacity">100%</span></div>
+              <input id="rngOvOpacity" type="range" min="0.2" max="1.0" step="0.02" value="1.0" />
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Storage & Drive Paths Modal -->
+  <div id="modalPaths" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <h3>Storage, Drives &amp; File Paths</h3>
+      <p class="muted-small">Customize where cameras/SD cards mount and where CutRig saves imported clips, projects, overlays, exports, and skills. Leave any field blank to use its default. Saved locally in <code>.studio-paths.json</code> (env vars override these).</p>
+
+      <label class="field-label">Camera / SD Card Mount Root (CUTRIG_VOLUMES_DIR)</label>
+      <input id="inputPathVolumes" type="text" class="text-input" placeholder="/Volumes" />
+
+      <label class="field-label">Base Data Folder (CUTRIG_DATA_DIR — holds inbox, projects, overlays, exports)</label>
+      <input id="inputPathData" type="text" class="text-input" placeholder="Default: inside CutRig folder" />
+
+      <div class="postiz-grid-2">
+        <div>
+          <label class="field-label">Imported Clips (inbox)</label>
+          <input id="inputPathInbox" type="text" class="text-input full-w" placeholder="<Data Folder>/inbox" />
+        </div>
+        <div>
+          <label class="field-label">Projects Folder</label>
+          <input id="inputPathProjects" type="text" class="text-input full-w" placeholder="<Data Folder>/projects" />
+        </div>
+      </div>
+
+      <div class="postiz-grid-2">
+        <div>
+          <label class="field-label">Exports Folder (MP4 + .SRT)</label>
+          <input id="inputPathExports" type="text" class="text-input full-w" placeholder="<Data Folder>/exports" />
+        </div>
+        <div>
+          <label class="field-label">Overlays Folder</label>
+          <input id="inputPathOverlays" type="text" class="text-input full-w" placeholder="<Data Folder>/overlays" />
+        </div>
+      </div>
+
+      <label class="field-label">Skills Folder (CUTRIG_SKILLS_DIR)</label>
+      <input id="inputPathSkills" type="text" class="text-input" placeholder="Default: ./skills" />
+
+      <div id="pathsModalStatus" class="muted-small"></div>
+      <div class="modal-actions">
+        <button id="btnResetPathsModal" class="mini-btn danger-outline">Reset Defaults</button>
+        <button id="btnClosePathsModal" class="mini-btn">Cancel</button>
+        <button id="btnSavePathsModal" class="btn-primary compact-btn">Save Paths</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gemini API Key Modal -->
+  <div id="modalGeminiKey" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3>Configure Gemini API Key</h3>
+      <p class="muted-small">Stored locally in <code>.gemini-key</code> (0600 permissions) for Gemini AI Director analysis. Saving your key automatically validates live models available on your account.</p>
+      <input id="inputGeminiKey" type="password" class="text-input" placeholder="AIza..." />
+      <div class="modal-actions">
+        <button id="btnCloseKeyModal" class="mini-btn">Cancel</button>
+        <button id="btnSaveKeyModal" class="btn-primary compact-btn">Save Key</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Postiz Self-Hosted Publisher Modal (Optional Extra) -->
+  <div id="modalPostiz" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3>Postiz Publisher (Optional)</h3>
+      <p class="muted-small">Optional integration for self-hosted or cloud Postiz. Leave blank if you only export local MP4s. Stored locally in <code>.postiz-config.json</code> (<code>0600</code>).</p>
+      <label class="field-label">Postiz Server URL</label>
+      <input id="inputPostizUrl" type="url" class="text-input" placeholder="https://your-postiz-server.example.com" />
+      <label class="field-label">Fast LAN Upload URL (Optional)</label>
+      <input id="inputPostizLanUrl" type="url" class="text-input" placeholder="e.g. http://192.168.1.50:4007 (auto-used on home Wi-Fi)" />
+      <div class="row-between">
+        <label class="field-label">Postiz Public API Key</label>
+        <a id="linkPostizSettingsPage" href="#" target="_blank" rel="noopener" class="muted-small hidden" style="color:#a78bfa">Open Postiz Settings ↗</a>
+      </div>
+      <input id="inputPostizKey" type="password" class="text-input" placeholder="Paste API key from Postiz → Settings → Public API" />
+      <div id="postizModalStatus" class="muted-small"></div>
+      <div id="postizModalChannels" class="chip-row"></div>
+      <div class="modal-actions">
+        <button id="btnClosePostizModal" class="mini-btn">Cancel</button>
+        <button id="btnSavePostizModal" class="btn-primary compact-btn">Save &amp; Test Connection</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Progress / Done Modal -->
+  <div id="modalExport" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide modal-flex">
+      <div class="modal-scroll-body">
+        <h3 id="exportModalTitle">Exporting Short...</h3>
+        <p id="exportModalMsg" class="muted-small">Rendering transparent caption plates and encoding via Apple Silicon VideoToolbox...</p>
+        <div class="progress-track"><div id="exportProgressFill" class="progress-fill"></div></div>
+
+        <!-- Optional Postiz Publish Tick-Box (Yes / No) -->
+        <div id="exportPostizWrap" class="postiz-export-box hidden">
+          <label class="check-row postiz-optin-row">
+            <input id="chkPublishPostiz" type="checkbox" />
+            <span><strong>Publish via Postiz?</strong> <span class="muted-small">(Tick Yes to choose channels &amp; send, or leave unticked to keep local only)</span></span>
+          </label>
+
+          <div id="postizPublishForm" class="postiz-publish-form hidden">
+            <div id="postizNotConfiguredMsg" class="hidden">
+              <p class="muted-small">Postiz API key isn't connected yet. Paste it once from your Postiz settings:</p>
+              <button id="btnOpenPostizFromExport" class="btn-primary compact-btn" style="margin-top:6px">Connect Postiz Server</button>
+            </div>
+
+            <div id="postizReadyFields" class="hidden" style="display:flex;flex-direction:column;gap:8px">
+              <div class="row-between">
+                <label class="field-label">Select Channels (each gets its own tailored copy)</label>
+                <button id="btnRefreshPostizChannels" class="mini-btn">Refresh</button>
+              </div>
+              <div id="postizChannelsList" class="postiz-channels-grid"></div>
+
+              <div class="postiz-grid-2">
+                <div>
+                  <label class="field-label">Publish Action</label>
+                  <select id="selPostizMode" class="select-compact full-w">
+                    <option value="now" selected>Publish Now (Public)</option>
+                    <option value="schedule">Schedule Date &amp; Time</option>
+                    <option value="draft">Save as Draft</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">YouTube Visibility</label>
+                  <select id="selPostizYtPrivacy" class="select-compact full-w">
+                    <option value="public" selected>Public</option>
+                    <option value="unlisted">Unlisted</option>
+                    <option value="private">Private</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label class="field-label">TikTok Delivery</label>
+                <select id="selPostizTikTokMode" class="select-compact full-w">
+                  <option value="UPLOAD:SELF_ONLY" selected>Send to TikTok Inbox Draft (Until TikTok audit approved)</option>
+                  <option value="DIRECT_POST:PUBLIC_TO_EVERYONE">Direct Post — Public (After TikTok audit)</option>
+                  <option value="DIRECT_POST:SELF_ONLY">Direct Post — Private</option>
+                </select>
+              </div>
+
+              <div id="postizScheduleWrap" class="hidden">
+                <label class="field-label">Schedule Time (Local)</label>
+                <input id="inputPostizSchedule" type="datetime-local" class="text-input full-w" />
+              </div>
+
+              <!-- Per-platform tailored copy tabs (inspect/edit each platform independently!) -->
+              <div class="row-between">
+                <label class="field-label">Per-Platform Title, Caption &amp; Tags</label>
+                <div id="postizCopyTabs" class="copy-tabs"></div>
+              </div>
+              <input id="inputPostizTitle" type="text" class="text-input full-w" placeholder="Platform title..." />
+              <textarea id="inputPostizCaption" rows="3" class="text-input full-w" placeholder="Platform caption &amp; hashtags..."></textarea>
+
+              <div id="postizIgNote" class="muted-small hidden" style="color:#d8b4fe"></div>
+              <div id="postizUploadProgress" class="ai-progress-box hidden">
+                <div class="row-between">
+                  <div class="row-gap">
+                    <span class="ai-spinner"></span>
+                    <strong id="postizUploadStage" style="font-size:12px">Uploading video to Postiz...</strong>
+                  </div>
+                  <span id="postizUploadElapsed" class="ai-elapsed">0.0s</span>
+                </div>
+                <div class="progress-track"><div id="postizUploadFill" class="progress-fill ai-progress-animated" style="width:35%"></div></div>
+              </div>
+              <div id="postizPublishStatus" class="muted-small"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sticky Footer: Send to Postiz is ALWAYS visible without scrolling! -->
+      <div id="exportModalActions" class="modal-actions modal-sticky-footer hidden">
+        <a id="linkOpenPostizDash" href="#" target="_blank" rel="noopener" class="mini-btn hidden">Open Postiz ↗</a>
+        <button id="btnSendPostiz" class="btn-gold compact-btn hidden">🚀 Send to Postiz</button>
+        <button id="btnRevealExport" class="mini-btn">Reveal in Finder</button>
+        <a id="linkDownloadExport" class="btn-primary compact-btn" download>Download MP4</a>
+        <button id="btnCloseExportModal" class="mini-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
