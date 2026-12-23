@@ -22,6 +22,18 @@
       "dependencies"
     ]
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^workers/colab/.*\\.py$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>[a-zA-Z0-9._-]+)==(?<currentValue>[0-9]+\\.[0-9]+(?:\\.[0-9]+)*)\""
+      ],
+      "datasourceTemplate": "pypi"
+    }
+  ],
   "packageRules": [
     {
       "description": "Group non-major GitHub Actions updates into a single weekly PR",

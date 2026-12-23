@@ -1,0 +1,4 @@
+# Remote Colab GPU worker dependencies (pinned & tracked by Renovate)
+faster-whisper==1.2.1
+nvidia-cublas-cu12==12.9.3.13
+nvidia-cudnn-cu12==9.29.0.40

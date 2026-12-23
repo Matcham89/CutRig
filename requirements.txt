@@ -1,2 +1,2 @@
 # Local Python transcription dependency (installed by setup.sh into .venv)
-whisperx==3.3.4
+whisperx==3.8.6

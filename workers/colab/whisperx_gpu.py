@@ -61,10 +61,13 @@ def ensure_faster_whisper():
     try:
         import faster_whisper  # noqa: F401
     except ImportError:
-        need_pkgs.append("faster-whisper")
+        need_pkgs.append("faster-whisper==1.2.1")
 
     if not preload_cu12_libs():
-        need_pkgs.extend(["nvidia-cublas-cu12", "nvidia-cudnn-cu12"])
+        need_pkgs.extend([
+            "nvidia-cublas-cu12==12.9.3.13",
+            "nvidia-cudnn-cu12==9.29.0.40",
+        ])
 
     if need_pkgs:
         emit("colab_installing_faster_whisper", 0.34)
