@@ -24,6 +24,6 @@ Thanks for contributing to **CutRig**! CutRig is intentionally built to stay fas
 ## Pull Request & Version Policy
 
 - Target `main` via Pull Request — all CI (`macos-latest` + `ubuntu-latest`), **Trivy**, and **CodeQL** checks must pass before merge.
-- **Minor & patch** dependency/action updates are managed via Renovate PRs and auto-merged only after CI + security scans pass.
-- **Major** dependency updates and breaking changes always require explicit maintainer review.
+- **No auto-merge:** all Renovate PRs (grouped weekly minor/patch PRs and individual major-update PRs) are reviewed and merged manually by the maintainer.
+- **Major** dependency updates are clearly labeled (`major-update`, `breaking-review`) so breaking changes are reviewed separately from routine minor/patch updates.
 - Keep `skills/*/SKILL.md` prompts clean, authentic, and general-purpose (no creator-specific credentials or personal paths).

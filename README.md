@@ -137,13 +137,13 @@ CUTRIG_DATA_DIR="/Volumes/MySSD/CutRigData" node server.mjs
 
 ## Architecture
 
-- **`server.mjs`** — Zero-dependency Node 22 HTTP server (range streaming, camera/SD scanning & eject, WhisperX/FFmpeg job runner, headless AI CLI bridge, optional Postiz API client).
+- **`server.mjs`** — Zero-dependency Node 22 HTTP router, project/job orchestrator & `createAppServer()` factory.
+- **`lib/`** — Modular server core: `paths.mjs` (configurable storage & CLI discovery), `security.mjs` (Host/Origin CSRF guards, path boundaries, payload validation), `media.mjs` (FFprobe, HTTP 206 streaming, camera/SD scan & Sony AAC remux), `ai-director.mjs` (Markdown skills + headless CLIs + Gemini API), and `postiz.mjs` (optional publishing client).
 - **`workers/colab-worker.mjs` & `workers/colab/`** — Optional reusable Google Colab GPU worker (isolated session state, guaranteed VM teardown, `whisperx_gpu.py`).
 - **`transcribe.py`** — Local WhisperX word alignment + FFmpeg `silencedetect`.
 - **`exporter.py`** — Source-matched FFmpeg filter graph (coalesced cuts, timed punch-in/push-in zooms, muted rounded photo/video overlays, `ffconcat` PNG caption plates, VideoToolbox / `libx264` encoding).
-- **`public/timeline.js`** — Pure ES module timeline math & native resolution calculator.
-- **`public/caption-renderer.js`** — Shared Canvas 2D renderer for 60fps preview & pixel-identical transparent PNG export plates.
-- **`public/app.js` / `index.html` / `styles.css`** — Zero-build vanilla web studio UI.
+- **`public/`** — Zero-build native browser ES modules: `timeline.js` (timeline & resolution math), `caption-renderer.js` (Canvas 2D preview & export plates), `ui-utils.js`, `postiz-ui.js`, and `app.js` / `index.html` / `styles.css`.
+- **`tests/cutrig.test.mjs`** — Zero-dependency Node + Python parity, security, AI parser, Postiz settings, and HTTP integration tests (`npm test`).
 
 ## Releases, CI & Security
 
