@@ -1,5 +1,7 @@
 # CutRig
 
+[![Latest Release](https://img.shields.io/github/v/release/Matcham89/CutRig?sort=semver)](https://github.com/Matcham89/CutRig/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)](LICENSE)
 [![CI & Security](https://github.com/Matcham89/CutRig/actions/workflows/ci.yml/badge.svg)](https://github.com/Matcham89/CutRig/actions/workflows/ci.yml)
 [![CodeQL SAST](https://github.com/Matcham89/CutRig/actions/workflows/codeql.yml/badge.svg)](https://github.com/Matcham89/CutRig/actions/workflows/codeql.yml)
 [![macOS Release](https://github.com/Matcham89/CutRig/actions/workflows/release.yml/badge.svg)](https://github.com/Matcham89/CutRig/actions/workflows/release.yml)
