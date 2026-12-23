@@ -90,7 +90,8 @@ export function drawOpeningHook(ctx, width, height, style, timeMs) {
   const hookPosX = Math.max(0.05, Math.min(0.95, Number(style.hookPositionX ?? 0.50)));
   const hookPosY = Math.max(0.05, Math.min(0.92, Number(style.hookPositionY ?? 0.16)));
 
-  const fontSize = Math.round(width * 0.052 * hookScale);
+  const refDim = Math.min(width, height);
+  const fontSize = Math.round(refDim * 0.052 * hookScale);
   ctx.save();
   ctx.font = `800 ${fontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif`;
   ctx.textBaseline = 'middle';
@@ -128,7 +129,7 @@ export function drawOpeningHook(ctx, width, height, style, timeMs) {
   ctx.fill();
 
   ctx.strokeStyle = 'rgba(139, 92, 246, 0.85)';
-  ctx.lineWidth = Math.max(2, width * 0.0035);
+  ctx.lineWidth = Math.max(2, refDim * 0.0035);
   drawRoundedRect(ctx, boxX, boxY, boxW, boxH, fontSize * 0.36);
   ctx.stroke();
 
@@ -177,7 +178,8 @@ export function drawCue(ctx, width, height, cue, activeWordIndex, style) {
   const vertPos = Number(style?.verticalPosition ?? 0.74);
   const uppercase = Boolean(style?.uppercase) || preset.id === 'bold_pop';
 
-  const basePx = width * 0.068 * fontScale;
+  const refDim = Math.min(width, height);
+  const basePx = refDim * 0.068 * fontScale;
   const weight = preset.id === 'bold_pop' ? 900 : preset.id === 'minimal_clean' ? 700 : 800;
 
   ctx.save();
@@ -310,8 +312,9 @@ export function drawCue(ctx, width, height, cue, activeWordIndex, style) {
 /**
  * Generates timed transparent PNG data URLs for every unique caption/hook visual state
  * across the connected timeline so FFmpeg burns 100% pixel-identical captions!
+ * Yields periodically so long-form 4K exports never freeze the browser main thread.
  */
-export function renderExportCaptionPlates(cues, style, totalDurMs, outWidth, outHeight) {
+export async function renderExportCaptionPlates(cues, style, totalDurMs, outWidth, outHeight, onProgress = null) {
   const showCaptions = style?.showCaptions !== false;
   const hookDurMs = Math.max(800, Number(style?.hookDurationMs ?? 2800));
   const events = new Set([0, Math.round(totalDurMs)]);
@@ -328,28 +331,39 @@ export function renderExportCaptionPlates(cues, style, totalDurMs, outWidth, out
   }
 
   const sortedTimes = [...events].sort((a, b) => a - b);
+  const candidates = [];
+  for (let i = 0; i < sortedTimes.length - 1; i++) {
+    const startMs = sortedTimes[i];
+    const endMs = sortedTimes[i + 1];
+    if (endMs - startMs < 15) continue;
+    const midMs = Math.floor((startMs + endMs) / 2);
+    const hasHook = Boolean(style?.showOpeningHook && style?.openingHookText?.trim() && midMs <= hookDurMs);
+    const hasCue = showCaptions && Boolean(findActiveCue(cues, midMs));
+    if (!hasHook && !hasCue) continue;
+    candidates.push({ startMs, endMs, midMs });
+  }
+
+  if (!candidates.length) return [];
+
   const canvas = document.createElement('canvas');
   canvas.width = outWidth;
   canvas.height = outHeight;
   const ctx = canvas.getContext('2d');
 
   const frames = [];
-  for (let i = 0; i < sortedTimes.length - 1; i++) {
-    const startMs = sortedTimes[i];
-    const endMs = sortedTimes[i + 1];
-    if (endMs - startMs < 15) continue;
-    const midMs = Math.floor((startMs + endMs) / 2);
-
-    const hasHook = Boolean(style?.showOpeningHook && style?.openingHookText?.trim() && midMs <= hookDurMs);
-    const hasCue = showCaptions && Boolean(findActiveCue(cues, midMs));
-    if (!hasHook && !hasCue) continue;
-
+  for (let i = 0; i < candidates.length; i++) {
+    const { startMs, endMs, midMs } = candidates[i];
     drawCaptionFrame(ctx, outWidth, outHeight, cues, midMs, style, false);
     frames.push({
       startMs,
       endMs,
       pngDataUrl: canvas.toDataURL('image/png'),
     });
+    if ((i + 1) % 20 === 0 && i + 1 < candidates.length) {
+      if (typeof onProgress === 'function') onProgress(i + 1, candidates.length);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
   }
+  if (typeof onProgress === 'function') onProgress(candidates.length, candidates.length);
   return frames;
 }

@@ -225,11 +225,17 @@ button:disabled { opacity: 0.38; cursor: not-allowed; }
 .preview-frame.aspect-1-1 { aspect-ratio: 1 / 1; }
 .preview-frame.aspect-original { aspect-ratio: 16 / 9; }
 
-.preview-frame video {
-  width: 100%; height: 100%; object-fit: cover; display: block;
-  transform-origin: center center;
+.preview-frame > video {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  display: block;
 }
-.preview-frame.aspect-original video { object-fit: contain; }
 
 .overlays-layer {
   position: absolute; inset: 0; pointer-events: none; overflow: hidden;

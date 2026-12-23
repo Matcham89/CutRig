@@ -3,11 +3,11 @@
 Apple Silicon hardware-accelerated (VideoToolbox) FFmpeg exporter for CutRig.
 Handles:
   - Coalesced multi-segment cuts & front/back trims (seamless audio+video concat)
-  - Aspect ratio crop (9:16, 4:5, 1:1, Original) + video zoom & pan reframe
-  - Optional DJI Osmo Pocket 3 D-Log M -> Rec.709 color polish (or custom .cube LUT)
+  - Aspect ratio crop (16:9, 9:16, 4:5, 1:1, Original) + video zoom & pan reframe
+  - Optional DJI Osmo Pocket 3 D-Log M -> Rec.709 color polish (or custom .cube/.3dl LUT)
   - Photo & Video B-Roll overlays (cropped, resized, positioned, rounded corners, opacity, muted B-roll)
   - Pixel-identical transparent PNG caption plates via ffconcat
-  - Optional Final Cut Pro FCPXML handoff & SubRip (.srt) generation
+  - SubRip (.srt) sidecar generation
 """
 
 import argparse
@@ -126,29 +126,63 @@ def coalesce_ranges(ranges: list) -> list:
     return merged
 
 
-def build_base_frame_filter(src_w: int, src_h: int, out_w: int, out_h: int, cut_config: dict) -> str:
-    """Scale-to-fill (or 1:1 native pass-through), center-crop, zoom/pan reframe, and optional DJI color polish."""
-    zoom = max(1.0, min(2.5, float(cut_config.get("videoZoom", 1.0))))
-    pan_x = max(-0.45, min(0.45, float(cut_config.get("videoPanX", 0.0))))
-    pan_y = max(-0.45, min(0.45, float(cut_config.get("videoPanY", 0.0))))
+def compute_crop_geometry(src_w: int, src_h: int, out_w: int, out_h: int, zoom: float = 1.0, pan_x: float = 0.0, pan_y: float = 0.0) -> dict:
+    """
+    Computes exact post-scale dimensions and center-anchored crop coordinates.
+    Works across cross-aspect reframes (e.g. 16:9 -> 9:16) even at zoom=1.0.
+    """
+    z = max(1.0, min(2.5, float(zoom)))
+    px = max(-0.45, min(0.45, float(pan_x)))
+    py = max(-0.45, min(0.45, float(pan_y)))
 
-    scaled_w = max(out_w, int(round(out_w * zoom / 2.0)) * 2)
-    scaled_h = max(out_h, int(round(out_h * zoom / 2.0)) * 2)
+    target_w = max(out_w, int(round(out_w * z / 2.0)) * 2)
+    target_h = max(out_h, int(round(out_h * z / 2.0)) * 2)
+
+    factor = max(target_w / float(max(1, src_w)), target_h / float(max(1, src_h)))
+    actual_w = max(out_w, int(round(src_w * factor / 2.0)) * 2)
+    actual_h = max(out_h, int(round(src_h * factor / 2.0)) * 2)
 
     # Positive pan_x shifts the visible image right -> crop window moves left
-    max_x = max(0, scaled_w - out_w)
-    max_y = max(0, scaled_h - out_h)
-    crop_x = int(round((scaled_w - out_w) / 2.0 - pan_x * out_w))
-    crop_y = int(round((scaled_h - out_h) / 2.0 - pan_y * out_h))
+    max_x = max(0, actual_w - out_w)
+    max_y = max(0, actual_h - out_h)
+    crop_x = int(round((actual_w - out_w) / 2.0 - px * out_w))
+    crop_y = int(round((actual_h - out_h) / 2.0 - py * out_h))
     crop_x = max(0, min(max_x, crop_x))
     crop_y = max(0, min(max_y, crop_y))
 
+    return {
+        "actualW": actual_w,
+        "actualH": actual_h,
+        "cropX": crop_x,
+        "cropY": crop_y,
+        "zoom": z,
+        "panX": px,
+        "panY": py,
+    }
+
+
+def build_base_frame_filter(src_w: int, src_h: int, out_w: int, out_h: int, cut_config: dict) -> str:
+    """Scale-to-fill (or 1:1 native pass-through), center-crop, zoom/pan reframe, and optional DJI color polish."""
+    geom = compute_crop_geometry(
+        src_w,
+        src_h,
+        out_w,
+        out_h,
+        float(cut_config.get("videoZoom", 1.0)),
+        float(cut_config.get("videoPanX", 0.0)),
+        float(cut_config.get("videoPanY", 0.0)),
+    )
+    actual_w = geom["actualW"]
+    actual_h = geom["actualH"]
+    crop_x = geom["cropX"]
+    crop_y = geom["cropY"]
+
     # Avoid unnecessary resampling when source already matches output 1:1 with no zoom/pan
-    if src_w == out_w and src_h == out_h and abs(zoom - 1.0) < 0.005 and abs(pan_x) < 0.005 and abs(pan_y) < 0.005:
+    if src_w == out_w and src_h == out_h and actual_w == out_w and actual_h == out_h and crop_x == 0 and crop_y == 0:
         parts = ["setsar=1"]
     else:
         parts = [
-            f"scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:flags=lanczos",
+            f"scale={actual_w}:{actual_h}:flags=lanczos",
             f"crop={out_w}:{out_h}:{crop_x}:{crop_y}",
             "setsar=1",
         ]
@@ -358,23 +392,25 @@ def export_video(spec: dict):
         filters.append(f"[{v_concat_label}]{base_filter}[vbase]")
         cur_v = "vbase"
 
-        # 2b. Timed Punch-In / Smooth Push-In Zoom Beats (applied cleanly before overlays & captions)
-        valid_zooms = [
-            zb for zb in zoom_beats
-            if float(zb.get("endMs", 0)) - float(zb.get("startMs", 0)) >= 120
-            and float(zb.get("scale", 1.0)) > 1.01
-        ]
+        # 2b. Timed Punch-In / Smooth Push-In Zoom Beats (clamped before split so every pad connects)
+        valid_zooms = []
+        for zb in zoom_beats:
+            s = max(0.0, float(zb.get("startMs", 0)) / 1000.0)
+            e = min(total_dur_s, float(zb.get("endMs", 0)) / 1000.0)
+            raw_scale = float(zb.get("scale", 1.0))
+            if e - s >= 0.12 and raw_scale > 1.01:
+                valid_zooms.append((
+                    s,
+                    e,
+                    max(1.02, min(1.35, raw_scale)),
+                    str(zb.get("mode", "punch")).lower(),
+                ))
+
         if valid_zooms:
             split_labels = ["[vbase_m]"] + [f"[vz_in{i}]" for i in range(len(valid_zooms))]
             filters.append(f"[{cur_v}]split={len(split_labels)}{''.join(split_labels)}")
             cur_v = "vbase_m"
-            for i, zb in enumerate(valid_zooms):
-                s = max(0.0, float(zb["startMs"]) / 1000.0)
-                e = min(total_dur_s, float(zb["endMs"]) / 1000.0)
-                if e - s < 0.1:
-                    continue
-                z_scale = max(1.02, min(1.35, float(zb.get("scale", 1.12))))
-                z_mode = str(zb.get("mode", "punch")).lower()
+            for i, (s, e, z_scale, z_mode) in enumerate(valid_zooms):
                 if z_mode == "push":
                     dur = max(0.1, e - s)
                     delta = z_scale - 1.0

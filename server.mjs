@@ -32,11 +32,14 @@ import {
   loadSavedPathsConfig,
   getStudioPaths,
   refreshStudioPaths,
+  validateStudioPathsConfig,
   resolveWhisperxPython,
   findCliBin,
 } from './lib/paths.mjs';
 import {
   HttpError,
+  ALLOWED_VIDEO_EXTS,
+  ALLOWED_OVERLAY_EXTS,
   isPathInside,
   validateProjectId,
   safeDecodeUriComponent,
@@ -83,9 +86,6 @@ const execFileAsync = promisify(execFile);
 const PORT = Number(process.env.CUTRIG_PORT || process.env.SHORTCAP_PORT || 4173);
 const HOST = '127.0.0.1';
 const WHISPERX_PYTHON = resolveWhisperxPython();
-
-const ALLOWED_VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.webm']);
-const ALLOWED_OVERLAY_EXTS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
 
 // Active async jobs (transcription / export / camera import)
 const jobs = new Map();
@@ -190,8 +190,17 @@ async function saveProject(project) {
   const dir = path.join(getStudioPaths().projectsDir, safeId);
   await fsp.mkdir(dir, { recursive: true });
   project.updatedAt = Date.now();
-  await fsp.writeFile(projectJsonPath(safeId), JSON.stringify(project, null, 2), 'utf8');
+  const targetPath = projectJsonPath(safeId);
+  const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+  await fsp.writeFile(tmpPath, JSON.stringify(project, null, 2), 'utf8');
+  await fsp.rename(tmpPath, targetPath);
   return project;
+}
+
+async function saveAiDirectorAtomic(projectWithDirector) {
+  const latest = await loadProject(projectWithDirector.id).catch(() => projectWithDirector);
+  latest.aiDirector = projectWithDirector.aiDirector;
+  return saveProject(latest);
 }
 
 async function listProjects() {
@@ -286,10 +295,12 @@ function startCameraImportJob(srcPath, options = {}) {
     }
   }
   const origName = path.basename(srcPath);
-  const ext = path.extname(origName) || '.mp4';
-  const stem = path.basename(origName, ext).replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const destName = `${stem}_${Date.now().toString(36)}.mp4`;
-  const destPath = path.join(getStudioPaths().inboxDir, destName);
+  const rawExt = path.extname(origName).toLowerCase();
+  const safeExt = ALLOWED_VIDEO_EXTS.has(rawExt) ? rawExt : '.mp4';
+  const stem = path.basename(origName, path.extname(origName)).replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const stamp = Date.now().toString(36);
+  const inboxDir = getStudioPaths().inboxDir;
+  let finalDestPath = path.join(inboxDir, `${stem}_${stamp}${safeExt}`);
   const st = fs.statSync(srcPath);
   const jobId = makeId('imp');
   const job = {
@@ -316,28 +327,29 @@ function startCameraImportJob(srcPath, options = {}) {
       // Sony XAVC stores PCM audio in MP4 which browsers play silently;
       // lossless-video remux (-c:v copy -c:a aac) writes once and fixes playback!
       if (audioCodec.startsWith('pcm_')) {
+        finalDestPath = path.join(inboxDir, `${stem}_${stamp}.mp4`);
         job.stage = 'importing_remux_aac';
-        await remuxCameraClipWithProgress(srcPath, destPath, meta.durationMs || 0, (pct) => {
+        await remuxCameraClipWithProgress(srcPath, finalDestPath, meta.durationMs || 0, (pct) => {
           job.progress = Math.max(0.02, Math.min(0.92, pct * 0.92));
           job.copiedBytes = Math.round(job.totalBytes * pct);
         });
       } else {
         job.stage = 'copying';
-        await streamCopyWithProgress(srcPath, destPath, job.totalBytes, (copied, total) => {
+        await streamCopyWithProgress(srcPath, finalDestPath, job.totalBytes, (copied, total) => {
           job.copiedBytes = copied;
           if (total > 0) job.progress = Math.max(0.02, Math.min(0.92, (copied / total) * 0.92));
         });
       }
       job.stage = 'creating_project';
       job.progress = 0.95;
-      const project = await createProjectFromVideoFile(destPath, origName, 'camera_sd', options);
+      const project = await createProjectFromVideoFile(finalDestPath, origName, 'camera_sd', options);
       job.project = project;
       job.progress = 1.0;
       job.stage = 'done';
       job.status = 'done';
       job.finishedAt = Date.now();
     } catch (err) {
-      await fsp.rm(destPath, { force: true }).catch(() => {});
+      await fsp.rm(finalDestPath, { force: true }).catch(() => {});
       job.status = 'error';
       job.finishedAt = Date.now();
       job.error = err.message || 'Camera/SD import failed';
@@ -464,7 +476,10 @@ function startTranscriptionJob(project, modelName = 'large-v3', options = {}) {
       }
     }
   });
-  child.stderr.on('data', (chunk) => { stderrBuf += chunk.toString('utf8'); });
+  child.stderr.on('data', (chunk) => {
+    stderrBuf += chunk.toString('utf8');
+    if (stderrBuf.length > 8192) stderrBuf = stderrBuf.slice(-8192);
+  });
 
   child.on('close', async (code) => {
     if (code !== 0) {
@@ -563,7 +578,10 @@ async function startExportJob(project, payload) {
       });
 
       let stderrBuf = '';
-      child.stderr.on('data', (c) => { stderrBuf += c.toString('utf8'); });
+      child.stderr.on('data', (c) => {
+        stderrBuf += c.toString('utf8');
+        if (stderrBuf.length > 8192) stderrBuf = stderrBuf.slice(-8192);
+      });
       child.stdout.on('data', (c) => {
         for (const line of c.toString('utf8').split('\n')) {
           if (!line.trim().startsWith('{')) continue;
@@ -588,6 +606,19 @@ async function startExportJob(project, payload) {
       job.outputPath = outMp4;
       job.outputUrl = `/media/exports/${encodeURIComponent(path.basename(outMp4))}`;
       job.srtPath = fs.existsSync(outSrt) ? outSrt : null;
+
+      try {
+        const freshProj = await loadProject(project.id);
+        freshProj.lastExport = {
+          path: outMp4,
+          filename: path.basename(outMp4),
+          url: job.outputUrl,
+          exportedAt: Date.now(),
+        };
+        await saveProject(freshProj);
+      } catch {
+        // ignore if project was deleted during export
+      }
     } catch (err) {
       job.status = 'error';
       job.finishedAt = Date.now();
@@ -603,27 +634,32 @@ async function startExportJob(project, payload) {
 // ---- HTTP Server Factory ----
 
 export function createAppServer(port = PORT) {
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
-      if (!isAllowedLocalHost(req.headers.host, port)) {
+      const addr = server.address();
+      const activePort = (addr && typeof addr === 'object' && addr.port) ? addr.port : port;
+
+      if (!isAllowedLocalHost(req.headers.host, activePort)) {
         return sendJson(res, 403, { error: 'Forbidden host header' });
       }
-      if (!isAllowedLocalOrigin(req.headers.origin, req.headers['sec-fetch-site'], port)) {
+      if (!isAllowedLocalOrigin(req.headers.origin, req.headers['sec-fetch-site'], activePort)) {
         return sendJson(res, 403, { error: 'Cross-site requests are forbidden' });
       }
 
-      const urlObj = new URL(req.url, `http://${HOST}:${port}`);
+      const urlObj = new URL(req.url, `http://${HOST}:${activePort}`);
       const pathname = urlObj.pathname;
 
+      const hasBody = (req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0') ||
+        Boolean(req.headers['transfer-encoding']);
       if (
         pathname.startsWith('/api/') &&
         (req.method === 'POST' || req.method === 'PUT') &&
         pathname !== '/api/upload/video' &&
         pathname !== '/api/upload/overlay' &&
-        req.headers['content-length'] !== '0'
+        hasBody
       ) {
         const ct = String(req.headers['content-type'] || '').toLowerCase();
-        if (ct && !ct.includes('application/json')) {
+        if (!ct.includes('application/json')) {
           return sendJson(res, 415, { error: 'Content-Type must be application/json' });
         }
       }
@@ -687,7 +723,13 @@ export function createAppServer(port = PORT) {
             const val = String(body[k] || '').trim();
             if (val) clean[k] = val;
           }
+          try {
+            validateStudioPathsConfig(clean);
+          } catch (err) {
+            throw new HttpError(400, `Configured path is not writable: ${err.message}`);
+          }
           await fsp.writeFile(PATHS_CONFIG_FILE, JSON.stringify(clean, null, 2), { mode: 0o600 });
+          await fsp.chmod(PATHS_CONFIG_FILE, 0o600).catch(() => {});
         }
         return sendJson(res, 200, { ok: true, paths: refreshStudioPaths() });
       }
@@ -737,17 +779,26 @@ export function createAppServer(port = PORT) {
         let matchedProjectId = null;
         try {
           const allProjs = await listProjects();
-          const bestProj = allProjs.find((pr) => pr.name && top.name.startsWith(pr.name.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 24)))
-            || allProjs[0];
-          const candidates = bestProj ? [bestProj, ...allProjs.filter((p) => p.id !== bestProj.id)] : allProjs;
-          for (const pr of candidates) {
+          let ownerProj = null;
+          for (const pr of allProjs) {
             const fp = await loadProject(pr.id).catch(() => null);
-            if (fp?.aiDirector?.postCopy) {
-              matchedCopy = fp.aiDirector.postCopy;
-              matchedProjectName = fp.name;
-              matchedProjectId = fp.id;
+            if (!fp) continue;
+            if (fp.lastExport?.path === top.full || fp.lastExport?.filename === top.name) {
+              ownerProj = fp;
               break;
             }
+          }
+          if (!ownerProj) {
+            const byPrefix = allProjs.find((pr) => {
+              const safePrefix = String(pr.name || '').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+              return safePrefix && top.name.startsWith(`${safePrefix}_`);
+            });
+            if (byPrefix) ownerProj = await loadProject(byPrefix.id).catch(() => null);
+          }
+          if (ownerProj) {
+            matchedProjectId = ownerProj.id;
+            matchedProjectName = ownerProj.name;
+            matchedCopy = ownerProj.aiDirector?.postCopy || null;
           }
         } catch {}
         return sendJson(res, 200, {
@@ -781,7 +832,7 @@ export function createAppServer(port = PORT) {
       }
       if ((pathname === '/api/dji/eject' || pathname === '/api/camera/eject') && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const scan = await scanDjiVolumes();
+        const scan = await scanDjiVolumes({ probeClips: false });
         const targetPaths = body.volumePath ? [String(body.volumePath)] : scan.volumes.map((v) => v.path);
         const allowed = new Set(scan.volumes.map((v) => v.path));
         const validTargets = targetPaths.filter((p) => allowed.has(p) && isPathInside(paths.volumesDir, p));
@@ -807,8 +858,14 @@ export function createAppServer(port = PORT) {
       if ((pathname === '/api/dji/import' || pathname === '/api/camera/import') && req.method === 'POST') {
         const body = await readJsonBody(req);
         const srcPath = path.resolve(String(body.fullPath || ''));
-        if (!isPathInside(paths.volumesDir, srcPath) || !fs.existsSync(srcPath)) {
-          return sendJson(res, 400, { error: 'Invalid or disconnected camera/SD card file path.' });
+        const srcExt = path.extname(srcPath).toLowerCase();
+        if (
+          !ALLOWED_VIDEO_EXTS.has(srcExt) ||
+          !isPathInside(paths.volumesDir, srcPath) ||
+          !fs.existsSync(srcPath) ||
+          !fs.statSync(srcPath).isFile()
+        ) {
+          return sendJson(res, 400, { error: 'Invalid or disconnected camera/SD card video file path.' });
         }
         const showCaptions = typeof body.showCaptions === 'boolean' ? body.showCaptions : undefined;
         return sendJson(res, 200, { job: startCameraImportJob(srcPath, { showCaptions }) });
@@ -817,18 +874,32 @@ export function createAppServer(port = PORT) {
       // ---- Local File Uploads ----
       if (pathname === '/api/upload/video' && req.method === 'POST') {
         const origName = safeDecodeUriComponent(req.headers['x-filename'] || 'clip.mp4') || 'clip.mp4';
-        const rawExt = path.extname(origName).toLowerCase() || '.mp4';
-        const ext = ALLOWED_VIDEO_EXTS.has(rawExt) ? rawExt : '.mp4';
+        const rawExt = path.extname(origName).toLowerCase();
+        if (!ALLOWED_VIDEO_EXTS.has(rawExt)) {
+          return sendJson(res, 400, { error: `Unsupported video format: ${rawExt || 'unknown'}. Use MP4, MOV, M4V, or WebM.` });
+        }
         const stem = path.basename(origName, path.extname(origName)).replace(/[^a-zA-Z0-9_-]+/g, '_');
-        const destPath = path.join(paths.inboxDir, `${stem}_${Date.now().toString(36)}${ext}`);
+        const stamp = Date.now().toString(36);
+        let destPath = path.join(paths.inboxDir, `${stem}_${stamp}${rawExt}`);
+        let remuxPath = null;
         try {
           await readRawBodyToFile(req, destPath);
+          const audioCodec = await probeAudioCodec(destPath);
+          if (audioCodec.startsWith('pcm_')) {
+            const meta = await probeMedia(destPath).catch(() => ({ durationMs: 0 }));
+            remuxPath = path.join(paths.inboxDir, `${stem}_${stamp}_aac.mp4`);
+            await remuxCameraClipWithProgress(destPath, remuxPath, meta.durationMs || 0);
+            await fsp.rm(destPath, { force: true }).catch(() => {});
+            destPath = remuxPath;
+            remuxPath = null;
+          }
           const rawShowCap = req.headers['x-show-captions'];
           const showCaptions = rawShowCap === 'true' ? true : rawShowCap === 'false' ? false : undefined;
           const project = await createProjectFromVideoFile(destPath, origName, 'local', { showCaptions });
           return sendJson(res, 200, { project });
         } catch (err) {
           await fsp.rm(destPath, { force: true }).catch(() => {});
+          if (remuxPath) await fsp.rm(remuxPath, { force: true }).catch(() => {});
           throw err;
         }
       }
@@ -905,12 +976,12 @@ export function createAppServer(port = PORT) {
         const defaultCli = findCliBin('agy') ? 'antigravity' : findCliBin('claude') ? 'claude' : findCliBin('codex') ? 'codex' : findCliBin('opencode') ? 'opencode' : 'gemini_api';
         const provider = body.provider || defaultCli;
         const director = provider === 'gemini_api'
-          ? await runGeminiDirector(project, body.model || '', saveProject)
+          ? await runGeminiDirector(project, body.model || '', saveAiDirectorAtomic)
           : await runHeadlessCliDirector(project, provider, {
               effort: body.effort || 'low',
               opencodeModel: body.opencodeModel || '',
               customCliCmd: body.customCliCmd || '',
-            }, saveProject);
+            }, saveAiDirectorAtomic);
         return sendJson(res, 200, { aiDirector: director });
       }
 
@@ -980,6 +1051,7 @@ export function createAppServer(port = PORT) {
       sendJson(res, status, { error: err.message || 'Internal server error' });
     }
   });
+  return server;
 }
 
 // Start server only when executed directly (allows importing createAppServer in tests)

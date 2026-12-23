@@ -32,6 +32,9 @@ jobs:
         with:
           python-version-file: '.python-version'
 
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
       - name: Syntax & Shell Lint
         run: |
           npm run lint

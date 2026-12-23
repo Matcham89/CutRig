@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
 Local word-aligned transcriber + silence detector for CutRig.
-Uses the existing WhisperX environment (~/.cache/video-editor/whisperx-venv)
-on CPU int8 (as configured for this Apple Silicon Mac) and FFmpeg silencedetect.
+Uses WhisperX on CPU int8 (Apple Silicon / x86_64 compatible) and FFmpeg silencedetect.
 """
 
 import argparse
@@ -93,22 +92,29 @@ def extract_wav_16k(video_path: str, wav_path: str):
     subprocess.run(cmd, check=True)
 
 
-def run_whisperx(wav_path: str, model_name: str = "base.en"):
+def run_whisperx(wav_path: str, model_name: str = "base.en", language: str = "en"):
     import whisperx
 
     device = "cpu"
     compute_type = "int8"
+    lang_arg = None if (not language or language.lower() == "auto" or model_name.endswith(".en")) else language
+    if model_name.endswith(".en"):
+        lang_arg = "en"
 
     print(json.dumps({"stage": "loading_model", "progress": 0.15}), flush=True)
-    model = whisperx.load_model(model_name, device, compute_type=compute_type, language="en")
+    model = whisperx.load_model(model_name, device, compute_type=compute_type, language=lang_arg)
 
     print(json.dumps({"stage": "transcribing", "progress": 0.35}), flush=True)
     audio = whisperx.load_audio(wav_path)
-    result = model.transcribe(audio, batch_size=8, language="en")
+    tx_kwargs = {"batch_size": 8}
+    if lang_arg:
+        tx_kwargs["language"] = lang_arg
+    result = model.transcribe(audio, **tx_kwargs)
+    align_lang = result.get("language") or lang_arg or "en"
 
     print(json.dumps({"stage": "aligning", "progress": 0.72}), flush=True)
     try:
-        model_a, metadata = whisperx.load_align_model(language_code="en", device=device)
+        model_a, metadata = whisperx.load_align_model(language_code=align_lang, device=device)
         result = whisperx.align(
             result["segments"], model_a, metadata, audio, device,
             return_char_alignments=False,
@@ -194,6 +200,7 @@ def main():
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--model", default="large-v3")
+    parser.add_argument("--language", default=os.environ.get("CUTRIG_LANGUAGE", "en"))
     args = parser.parse_args()
 
     duration_ms = probe_duration_ms(args.input)
@@ -203,7 +210,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="cutrig_wx_") as tmpdir:
         wav_path = os.path.join(tmpdir, "audio16k.wav")
         extract_wav_16k(args.input, wav_path)
-        words = run_whisperx(wav_path, model_name=args.model)
+        words = run_whisperx(wav_path, model_name=args.model, language=args.language)
 
     payload = {
         "durationMs": duration_ms,

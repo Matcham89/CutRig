@@ -21,7 +21,7 @@ import {
   renderExportCaptionPlates,
 } from './caption-renderer.js';
 import { $, escapeHtml, showToast } from './ui-utils.js';
-import { createPostizUi } from './postiz-ui.js';
+import { createPostizUi, extractHashtagsFromText } from './postiz-ui.js';
 
 const appState = {
   project: null,
@@ -39,7 +39,6 @@ const appState = {
   lastCoalesceKey: null,
   lastCoalesceAt: 0,
   saveTimer: null,
-  overlayVideoEls: new Map(),
   lastExportPath: null,
   lastExportDims: null,
   postizDraftCopies: {},
@@ -299,18 +298,52 @@ mainVideo.addEventListener('loadeddata', renderCurrentFrame);
 
 // ---- Live Preview Canvas + Overlays ----
 
+function syncRawWordsFromCues(p) {
+  if (!p || !Array.isArray(p.cues)) return;
+  p.rawWords = p.cues.flatMap((c) => (c.words || []).map((w) => ({ ...w })));
+}
+
 function updateLiveVideoTransform() {
   const p = appState.project;
   if (!p) return;
-  const baseZ = p.cutConfig.videoZoom || 1.0;
+  const srcW = Math.max(2, Number(p.metadata?.width || 1080));
+  const srcH = Math.max(2, Number(p.metadata?.height || 1920));
+  const aspect = p.cutConfig.aspectPreset || (srcW > srcH ? '16:9' : '9:16');
+  const { width: outW, height: outH } = computeOutputDimensions(srcW, srcH, aspect);
+
+  const baseZ = Math.max(1.0, Math.min(2.5, Number(p.cutConfig.videoZoom || 1.0)));
   const beatMult = getActiveZoomMultiplier(getRemappedZoomBeats(), appState.editedPosMs);
-  const effZ = Number((baseZ * beatMult).toFixed(4));
-  const px = (p.cutConfig.videoPanX || 0) * 100;
-  const py = (p.cutConfig.videoPanY || 0) * 100;
-  const nextTransform = `translate(${px}%, ${py}%) scale(${effZ})`;
-  if (appState._lastTransform !== nextTransform) {
-    appState._lastTransform = nextTransform;
-    mainVideo.style.transform = nextTransform;
+  const panX = Math.max(-0.45, Math.min(0.45, Number(p.cutConfig.videoPanX || 0)));
+  const panY = Math.max(-0.45, Math.min(0.45, Number(p.cutConfig.videoPanY || 0)));
+
+  // Mirror exporter.py compute_crop_geometry pixel-for-pixel so preview matches FFmpeg crop
+  const targetW = Math.max(outW, Math.round((outW * baseZ) / 2) * 2);
+  const targetH = Math.max(outH, Math.round((outH * baseZ) / 2) * 2);
+  const factor = Math.max(targetW / srcW, targetH / srcH);
+  const actualW = Math.max(outW, Math.round((srcW * factor) / 2) * 2);
+  const actualH = Math.max(outH, Math.round((srcH * factor) / 2) * 2);
+
+  const maxX = Math.max(0, actualW - outW);
+  const maxY = Math.max(0, actualH - outH);
+  const cropX = Math.max(0, Math.min(maxX, Math.round((actualW - outW) / 2 - panX * outW)));
+  const cropY = Math.max(0, Math.min(maxY, Math.round((actualH - outH) / 2 - panY * outH)));
+
+  const wPct = ((actualW / outW) * 100).toFixed(4);
+  const hPct = ((actualH / outH) * 100).toFixed(4);
+  const lPct = ((-cropX / outW) * 100).toFixed(4);
+  const tPct = ((-cropY / outH) * 100).toFixed(4);
+  const origXPct = (((cropX + outW / 2) / actualW) * 100).toFixed(4);
+  const origYPct = (((cropY + outH / 2) / actualH) * 100).toFixed(4);
+  const scaleCss = Math.abs(beatMult - 1.0) > 0.001 ? `scale(${beatMult.toFixed(4)})` : 'none';
+  const nextSig = `${wPct}|${hPct}|${lPct}|${tPct}|${origXPct}|${origYPct}|${scaleCss}`;
+  if (appState._lastTransform !== nextSig) {
+    appState._lastTransform = nextSig;
+    mainVideo.style.width = `${wPct}%`;
+    mainVideo.style.height = `${hPct}%`;
+    mainVideo.style.left = `${lPct}%`;
+    mainVideo.style.top = `${tPct}%`;
+    mainVideo.style.transformOrigin = `${origXPct}% ${origYPct}%`;
+    mainVideo.style.transform = scaleCss;
   }
 }
 
@@ -681,7 +714,7 @@ function renderOverlayTrack() {
     bar.className = `ov-track-bar type-${ov.mediaType === 'video' ? 'video' : 'photo'} ${ov.id === appState.selectedOverlayId ? 'selected' : ''}`;
     bar.style.left = `${Math.min(100 - widthPct, leftPct)}%`;
     bar.style.width = `${widthPct}%`;
-    bar.innerHTML = `<span class="ov-handle left"></span>${ov.label}<span class="ov-handle right"></span>`;
+    bar.innerHTML = `<span class="ov-handle left"></span>${escapeHtml(ov.label)}<span class="ov-handle right"></span>`;
 
     bar.addEventListener('pointerdown', (ev) => {
       ev.stopPropagation();
@@ -785,6 +818,7 @@ function renderCaptionsList() {
           return { id: `${srcCue.id}_e_${idx}`, text: txt, startMs: ws, endMs: we, emphasized: false };
         });
       }
+      syncRawWordsFromCues(p);
       scheduleProjectSave();
       refreshAllUi();
     };
@@ -797,6 +831,7 @@ function renderCaptionsList() {
       pushUndo();
       const baseId = cue.id.split('__part')[0];
       p.cues = p.cues.filter((c) => c.id !== baseId);
+      syncRawWordsFromCues(p);
       scheduleProjectSave();
       refreshAllUi();
     };
@@ -817,6 +852,7 @@ function renderCaptionsList() {
         const srcCue = p.cues.find((c) => c.id === baseId);
         const srcWord = srcCue?.words.find((sw) => sw.id === w.id);
         if (srcWord) srcWord.emphasized = !srcWord.emphasized;
+        syncRawWordsFromCues(p);
         scheduleProjectSave();
         refreshAllUi();
       };
@@ -952,25 +988,27 @@ function renderAiDirectorPanel() {
   } else {
     cuts.forEach((c, idx) => {
       const isApplied = appliedFlags[idx];
+      const safeStartMs = Math.max(0, Math.round(Number(c.startMs) || 0));
+      const safeEndMs = Math.max(safeStartMs, Math.round(Number(c.endMs) || 0));
       const item = document.createElement('div');
       item.className = `ai-cut-item ${isApplied ? 'applied' : ''}`;
       item.innerHTML = `
         <div class="row-between">
-          <strong style="font-size:12px;color:${isApplied ? '#34d399' : '#fca5a5'}">${escapeHtml(c.label || 'Cut')} (${formatTime(c.startMs)}–${formatTime(c.endMs)})</strong>
+          <strong style="font-size:12px;color:${isApplied ? '#34d399' : '#fca5a5'}">${escapeHtml(c.label || 'Cut')} (${formatTime(safeStartMs)}–${formatTime(safeEndMs)})</strong>
           <div class="row-gap">
-            <button class="mini-btn" data-jump="${c.startMs}">Jump</button>
+            <button class="mini-btn" data-jump="${safeStartMs}">Jump</button>
             ${isApplied
               ? '<span class="btn-applied">✓ Applied</span><button class="btn-undo-pill" data-undo-cut="1">↩ Undo</button>'
-              : `<button class="mini-btn danger-outline" data-cut-s="${c.startMs}" data-cut-e="${c.endMs}">Cut</button>`}
+              : `<button class="mini-btn danger-outline" data-cut-s="${safeStartMs}" data-cut-e="${safeEndMs}">Cut</button>`}
           </div>
         </div>
         <div class="muted-small">${escapeHtml(c.reason || '')}</div>
       `;
-      item.querySelector('[data-jump]').onclick = () => seekToSourceMs(c.startMs);
+      item.querySelector('[data-jump]').onclick = () => seekToSourceMs(safeStartMs);
       const cutBtn = item.querySelector('[data-cut-s]');
-      if (cutBtn) cutBtn.onclick = () => applyMiddleCut(c.startMs, c.endMs);
+      if (cutBtn) cutBtn.onclick = () => applyMiddleCut(safeStartMs, safeEndMs);
       const undoCutBtn = item.querySelector('[data-undo-cut]');
-      if (undoCutBtn) undoCutBtn.onclick = () => undoCutRange(c.startMs, c.endMs);
+      if (undoCutBtn) undoCutBtn.onclick = () => undoCutRange(safeStartMs, safeEndMs);
       cutsBlock.appendChild(item);
     });
   }
@@ -1047,6 +1085,7 @@ function renderAiDirectorPanel() {
       }
       ai.prePolishWords = preSnapshot;
       ai.polishApplied = true;
+      syncRawWordsFromCues(p);
       scheduleProjectSave();
       refreshAllUi();
       showToast('Caption polish & purple/gold highlights applied!');
@@ -1069,6 +1108,7 @@ function renderAiDirectorPanel() {
         }
       }
       ai.polishApplied = false;
+      syncRawWordsFromCues(p);
       scheduleProjectSave();
       refreshAllUi();
       showToast('Reverted caption polish & highlights!');
@@ -1895,10 +1935,6 @@ function setShowCaptionsState(nextOn) {
     : 'Caption overlay OFF (video stays clean; audio still transcribes for AI Director & .SRT).');
 }
 
-function isAutoTranscribeOnImportEnabled() {
-  return true;
-}
-
 const LOCAL_WHISPER_MODELS = [
   { value: 'large-v3', label: 'Local WhisperX large-v3 (Best)' },
   { value: 'small.en', label: 'Local WhisperX small.en (Fast)' },
@@ -2017,9 +2053,6 @@ async function refreshHealthAndProjects() {
   }
   syncTxEngineUi();
   syncCaptionsToggleUi();
-  if ($('chkAutoTranscribeImport')) {
-    $('chkAutoTranscribeImport').checked = isAutoTranscribeOnImportEnabled();
-  }
   appState.projects = pRes.projects || [];
   renderProjectsList();
   if (hRes.geminiConfigured) refreshGeminiModels(false);
@@ -2044,8 +2077,29 @@ function renderProjectsList() {
         <div class="clip-name">${escapeHtml(proj.name)}</div>
         <div class="clip-sub">${formatTime(proj.durationMs)} • ${proj.wordCount ? `${proj.wordCount} words` : 'Not captioned'}</div>
       </div>
+      <button type="button" class="mini-btn danger-outline" data-del-proj="1" title="Remove project from list">×</button>
     `;
     el.onclick = () => openProject(proj.id, false);
+    const delBtn = el.querySelector('[data-del-proj]');
+    if (delBtn) {
+      delBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        if (!window.confirm(`Remove project "${proj.name}" from Recent Projects? (Exported MP4s in exports/ are kept.)`)) return;
+        const resp = await fetch(`/api/projects/${encodeURIComponent(proj.id)}`, { method: 'DELETE' });
+        if (!resp.ok) {
+          showToast('Could not remove project');
+          return;
+        }
+        if (appState.project?.id === proj.id) {
+          mainVideo.pause();
+          appState.project = null;
+          $('workspaceStage').classList.add('hidden');
+          $('emptyStage').classList.remove('hidden');
+        }
+        await refreshHealthAndProjects();
+        showToast(`Removed "${proj.name}"`);
+      };
+    }
     list.appendChild(el);
   }
 }
@@ -2524,7 +2578,18 @@ async function runExport() {
   const outTier = formatResolutionTier(outW, outH);
 
   // Render crisp transparent PNG caption plates offscreen in browser at exact matched output resolution
-  const captionFrames = renderExportCaptionPlates(remappedCues, p.style, totalDurMs, outW, outH);
+  const captionFrames = await renderExportCaptionPlates(
+    remappedCues,
+    p.style,
+    totalDurMs,
+    outW,
+    outH,
+    (done, total) => {
+      const pct = 18 + Math.round((done / Math.max(1, total)) * 24);
+      $('exportProgressFill').style.width = `${pct}%`;
+      $('exportModalMsg').textContent = `Rendering pixel-identical caption plates (${done}/${total})...`;
+    },
+  );
   $('exportModalMsg').textContent = `Encoding native ${outW}×${outH}${outTier ? ` (${outTier})` : ''} MP4 via Apple Silicon VideoToolbox (${captionFrames.length} caption plates)...`;
   $('exportProgressFill').style.width = '45%';
 
@@ -2570,8 +2635,11 @@ async function runExport() {
         });
       };
 
-      // Pre-fill per-platform Postiz copy (unticked by default — opt-in!)
-      initPostizDraftCopies(appState.latestDiskExport?.postCopy || null, appState.latestDiskExport?.projectName || null);
+      // Pre-fill per-platform Postiz copy strictly from the exported project (never cross-contaminate!)
+      const sameProjFallback = (appState.latestDiskExport?.projectId && appState.latestDiskExport.projectId === p.id)
+        ? appState.latestDiskExport.postCopy
+        : null;
+      initPostizDraftCopies(sameProjFallback, p.name || null);
       $('btnSendPostiz').disabled = false;
       $('btnSendPostiz').textContent = '🚀 Send to Postiz';
       $('btnSendPostiz').classList.add('hidden');
@@ -2644,15 +2712,6 @@ function bindEvents() {
   if ($('chkShowCaptions')) {
     $('chkShowCaptions').onchange = (e) => setShowCaptionsState(e.target.checked);
   }
-  if ($('chkAutoTranscribeImport')) {
-    $('chkAutoTranscribeImport').checked = isAutoTranscribeOnImportEnabled();
-    $('chkAutoTranscribeImport').onchange = (e) => {
-      localStorage.setItem('cutrig_auto_transcribe_import', String(e.target.checked));
-      showToast(e.target.checked
-        ? 'Auto-transcribe on import enabled.'
-        : 'Auto-transcribe on import disabled (import raw clips only).');
-    };
-  }
   $('btnTranscribe').onclick = runTranscription;
   if ($('btnCheckColab')) $('btnCheckColab').onclick = checkColabConnection;
   if ($('whisperModelSelect')) {
@@ -2702,10 +2761,12 @@ function bindEvents() {
   $('btnDownloadSrt').onclick = () => {
     const srt = formatSrt(getRemappedCues());
     const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+    const objUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = objUrl;
     a.download = `${appState.project?.name || 'captions'}.srt`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
   };
 
   // Tabs
@@ -2734,7 +2795,9 @@ function bindEvents() {
     pushUndo('style_words');
     p.style.maxWordsPerCue = Number(e.target.value);
     $('valMaxWords').textContent = `${p.style.maxWordsPerCue} words`;
-    if (p.rawWords?.length) {
+    const activeWords = (p.cues?.length ? p.cues.flatMap((c) => c.words || []) : p.rawWords) || [];
+    if (activeWords.length) {
+      p.rawWords = activeWords.map((w) => ({ ...w }));
       p.cues = groupWordsIntoCues(p.rawWords, p.style.maxWordsPerCue);
       renderCaptionsList();
     }
@@ -3151,7 +3214,7 @@ function bindEvents() {
       ? `Connected (${appState.postiz.channels.length} active channels). Leave key blank to keep saved key, or paste a new one.`
       : 'Optional: enter your Postiz server URL and Public API Key to publish directly after export.';
     $('postizModalChannels').innerHTML = (appState.postiz.channels || [])
-      .map((c) => `<span class="skill-pill">✓ ${c.provider}: ${c.name}</span>`)
+      .map((c) => `<span class="skill-pill">✓ ${escapeHtml(c.provider)}: ${escapeHtml(c.name)}</span>`)
       .join('');
     $('modalPostiz').classList.remove('hidden');
   };
@@ -3171,6 +3234,7 @@ function bindEvents() {
     const key = appState.activePostizCopyKey || 'default';
     if (!appState.postizDraftCopies[key]) appState.postizDraftCopies[key] = { title: '', content: '', tags: [] };
     appState.postizDraftCopies[key].content = e.target.value;
+    appState.postizDraftCopies[key].tags = extractHashtagsFromText(e.target.value, appState.postizDraftCopies[key].tags || []);
   };
   $('btnSavePostizModal').onclick = async () => {
     const baseUrl = $('inputPostizUrl').value.trim();
@@ -3190,7 +3254,7 @@ function bindEvents() {
       await refreshPostizChannels(true);
       $('postizModalStatus').textContent = `✓ Connected! Found ${(res.channels || []).length} active channels.`;
       $('postizModalChannels').innerHTML = (res.channels || [])
-        .map((c) => `<span class="skill-pill">✓ ${c.provider}: ${c.name}</span>`)
+        .map((c) => `<span class="skill-pill">✓ ${escapeHtml(c.provider)}: ${escapeHtml(c.name)}</span>`)
         .join('');
       showToast(`Connected to Postiz (${(res.channels || []).length} channels)!`);
       setTimeout(() => $('modalPostiz').classList.add('hidden'), 650);
@@ -3203,7 +3267,10 @@ function bindEvents() {
     const show = e.target.checked;
     $('postizPublishForm').classList.toggle('hidden', !show);
     if (show) {
-      initPostizDraftCopies(appState.latestDiskExport?.postCopy || null, appState.latestDiskExport?.projectName || null);
+      const sameProjFallback = (appState.latestDiskExport?.projectId && appState.latestDiskExport.projectId === appState.project?.id)
+        ? appState.latestDiskExport.postCopy
+        : null;
+      initPostizDraftCopies(sameProjFallback, appState.project?.name || null);
       await refreshPostizChannels(false);
     }
     syncSendPostizButtonVisibility();
@@ -3331,4 +3398,9 @@ setupVideoTrackInteraction();
 bindEvents();
 refreshHealthAndProjects();
 scanDji();
-setInterval(scanDji, 5000);
+setInterval(() => {
+  if (!document.hidden) scanDji();
+}, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) scanDji();
+});
